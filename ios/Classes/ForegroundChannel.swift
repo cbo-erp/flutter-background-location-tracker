@@ -14,6 +14,111 @@ fileprivate enum ForegroundMethods: String {
     case isTracking = "isTracking"
     case startTracking = "startTracking"
     case stopTracking = "stopTracking"
+    case checkAutoStart = "checkAutoStart"
+    case startManagedTracking = "startManagedTracking"
+    case stopManagedTracking = "stopManagedTracking"
+    case flushPendingLocations = "flushPendingLocations"
+    case syncAuthCredentials = "syncAuthCredentials"
+    case getTrackingStatus = "getTrackingStatus"
+    case getCurrentLocation = "getCurrentLocation"
+    case openOemBatterySettings = "openOemBatterySettings"
+}
+
+private final class OneShotLocationRequest: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var completed = false
+    private var timeoutWorkItem: DispatchWorkItem?
+    private let completion: (Any?) -> Void
+
+    init(timeoutMs: Int, maxAgeMs: Int, completion: @escaping (Any?) -> Void) {
+        self.completion = completion
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+
+        let authStatus: CLAuthorizationStatus
+        if #available(iOS 14.0, *) {
+            authStatus = manager.authorizationStatus
+        } else {
+            authStatus = CLLocationManager.authorizationStatus()
+        }
+
+        if authStatus == .denied || authStatus == .restricted {
+            finish(with: FlutterError(
+                code: "LOCATION_PERMISSION_DENIED",
+                message: "Location permission denied on iOS",
+                details: nil
+            ))
+            return
+        }
+
+        if let cached = manager.location, cached.horizontalAccuracy >= 0 && cached.horizontalAccuracy <= 50 {
+            let ageMs = Int(Date().timeIntervalSince(cached.timestamp) * 1000.0)
+            if ageMs >= 0 && ageMs <= maxAgeMs {
+                finish(with: OneShotLocationRequest.locationToMap(cached))
+                return
+            }
+        }
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.finish(with: nil)
+        }
+        timeoutWorkItem = workItem
+        let clampedSeconds = max(1.0, Double(timeoutMs) / 1000.0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + clampedSeconds, execute: workItem)
+
+        if #available(iOS 9.0, *) {
+            manager.requestLocation()
+        } else {
+            manager.startUpdatingLocation()
+        }
+    }
+
+    private func finish(with value: Any?) {
+        guard !completed else { return }
+        completed = true
+        timeoutWorkItem?.cancel()
+        timeoutWorkItem = nil
+        manager.stopUpdatingLocation()
+        manager.delegate = nil
+        completion(value)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let latest = locations.last, latest.horizontalAccuracy >= 0 else {
+            return
+        }
+        finish(with: OneShotLocationRequest.locationToMap(latest))
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if let clError = error as? CLError, clError.code == .denied {
+            finish(with: FlutterError(
+                code: "LOCATION_PERMISSION_DENIED",
+                message: clError.localizedDescription,
+                details: nil
+            ))
+        } else {
+            finish(with: nil)
+        }
+    }
+
+    private static func locationToMap(_ location: CLLocation) -> [String: Any] {
+        var isMock = false
+        if #available(iOS 15.0, *) {
+            isMock = location.sourceInformation?.isSimulatedBySoftware ?? false
+        }
+        return [
+            "latitude": location.coordinate.latitude,
+            "longitude": location.coordinate.longitude,
+            "accuracy": location.horizontalAccuracy,
+            "altitude": location.altitude,
+            "speed": location.speed,
+            "heading": location.course,
+            "timestamp_ms": Int64(location.timestamp.timeIntervalSince1970 * 1000.0),
+            "is_mock": isMock
+        ]
+    }
 }
 
 public class ForegroundChannel : NSObject {
@@ -22,6 +127,7 @@ public class ForegroundChannel : NSObject {
     private static let FOREGROUND_CHANNEL_NAME = "com.icapps.background_location_tracker/foreground_channel"
     
     private let locationManager = LocationManager.shared()
+    private var activeOneShotRequests: [UUID: OneShotLocationRequest] = [:]
     
     private let userDefaults = UserDefaults.standard
     
@@ -46,12 +152,85 @@ public class ForegroundChannel : NSObject {
             startTracking(result)
         case ForegroundMethods.stopTracking.rawValue:
             stopTracking(result)
+        case ForegroundMethods.getCurrentLocation.rawValue:
+            getCurrentLocation(call: call, result: result)
+        case ForegroundMethods.checkAutoStart.rawValue:
+            result(false)
+        case ForegroundMethods.startManagedTracking.rawValue:
+            result(false)
+        case ForegroundMethods.stopManagedTracking.rawValue,
+             ForegroundMethods.flushPendingLocations.rawValue:
+            result([
+                "success": true,
+                "synced_count": 0,
+                "pending_remaining": 0,
+                "sync_circuit_state": "CLOSED",
+                "error": NSNull()
+            ])
+        case ForegroundMethods.syncAuthCredentials.rawValue:
+            result(false)
+        case ForegroundMethods.getTrackingStatus.rawValue:
+            result(buildIosDefaultTrackingStatus())
+        case ForegroundMethods.openOemBatterySettings.rawValue:
+            result([
+                "opened": false,
+                "manufacturer": "apple",
+                "component_opened": NSNull(),
+                "used_fallback": false,
+                "acknowledged": false
+            ])
         default:
             result(FlutterMethodNotImplemented)
         }
     }
     
     // MARK: - private methods
+
+    private func getCurrentLocation(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        let map = call.arguments as? [String: Any]
+        let timeoutMs = (map?["timeout_ms"] as? NSNumber)?.intValue ?? 12000
+        let maxAgeMs = (map?["max_age_ms"] as? NSNumber)?.intValue ?? 20000
+        let requestId = UUID()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else {
+                result(nil)
+                return
+            }
+            let req = OneShotLocationRequest(timeoutMs: timeoutMs, maxAgeMs: maxAgeMs) { [weak self] payload in
+                self?.activeOneShotRequests.removeValue(forKey: requestId)
+                result(payload)
+            }
+            self.activeOneShotRequests[requestId] = req
+        }
+    }
+
+    private func buildIosDefaultTrackingStatus() -> [String: Any] {
+        let authStatus: CLAuthorizationStatus
+        if #available(iOS 14.0, *) {
+            authStatus = locationManager.authorizationStatus
+        } else {
+            authStatus = CLLocationManager.authorizationStatus()
+        }
+        let hasFine = authStatus == .authorizedAlways || authStatus == .authorizedWhenInUse
+        let hasBg = authStatus == .authorizedAlways
+        return [
+            "is_active": isTracking,
+            "fgs_running": false,
+            "pending_count": 0,
+            "quarantined_count": 0,
+            "last_captured_ms": 0,
+            "last_synced_ms": 0,
+            "sync_circuit_state": "CLOSED",
+            "last_error": NSNull(),
+            "has_fine_location": hasFine,
+            "has_background_location": hasBg,
+            "has_notifications": false,
+            "ignoring_battery_opt": true,
+            "oem_manufacturer": "apple",
+            "oem_needs_manual_setup": false
+        ]
+    }
     
     private func initialize(call: FlutterMethodCall, result: @escaping FlutterResult ) {
         let callBackHandleKey = "callback_handle"

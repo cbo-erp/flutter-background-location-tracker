@@ -46,7 +46,9 @@ extension SwiftBackgroundLocationTrackerPlugin: FlutterPlugin {
     }
     
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-        locationManager.delegate = self
+        if call.method == "initialize" || call.method == "startTracking" || call.method == "stopTracking" || call.method == "isTracking" {
+            locationManager.delegate = self
+        }
         SwiftBackgroundLocationTrackerPlugin.foregroundChannel?.handle(call, result: result)
     }
     

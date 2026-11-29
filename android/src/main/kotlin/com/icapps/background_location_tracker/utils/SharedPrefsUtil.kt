@@ -2,17 +2,26 @@ package com.icapps.background_location_tracker.utils
 
 import android.content.Context
 
+internal enum class ActiveTrackingMode {
+    NONE,
+    LEGACY,
+    MANAGED
+}
+
 internal object SharedPrefsUtil {
     private const val SHARED_PREFS_FILE_NAME = "background_location_tracker"
 
     private const val KEY_CALBACK_HANDLER =
         "background.location.tracker.manager.CALLBACK_DISPATCHER_HANDLE_KEY"
     private const val KEY_IS_TRACKING = "background.location.tracker.manager.IS_TRACKING"
+    private const val KEY_ACTIVE_MODE = "background.location.tracker.manager.ACTIVE_MODE"
     private const val KEY_LOGGING_ENABED = "background.location.tracker.manager.LOGGIN_ENABLED"
     private const val KEY_TRACKING_INTERVAL =
         "background.location.tracker.manager.TRACKING_INTERVAL"
     private const val KEY_DISTANCE_FILTER = "background.location.tracker.manager.DISTANCE_FILTER"
 
+    private const val KEY_NOTIFICATION_TITLE =
+        "background.location.tracker.manager.NOTIFICATION_TITLE"
     private const val KEY_NOTIFICATION_BODY =
         "background.location.tracker.manager.NOTIFICATION_BODY"
     private const val KEY_NOTIFICATION_ICON =
@@ -26,14 +35,50 @@ internal object SharedPrefsUtil {
 
     private const val PREF_KEY_APP_AUTO_START =
         "background.location.tracker.manager.PREF_KEY_APP_AUTO_START"
+    private const val KEY_AUTH_RECOVERY_NOTIFIED_DATE =
+        "background.location.tracker.manager.AUTH_RECOVERY_NOTIFIED_DATE"
+    private const val KEY_OEM_SETUP_ACK_PREFIX =
+        "background.location.tracker.manager.OEM_SETUP_ACK_"
 
     private fun Context.prefs() = getSharedPreferences(SHARED_PREFS_FILE_NAME, Context.MODE_PRIVATE)
-
 
     fun saveAutoStart(ctx: Context, value: Boolean) {
         ctx.prefs().edit().putBoolean(PREF_KEY_APP_AUTO_START, value).apply()
     }
+
     fun getAutoStart(ctx: Context): Boolean = ctx.prefs().getBoolean(PREF_KEY_APP_AUTO_START, false)
+
+    fun saveOemSetupAcknowledged(ctx: Context, versionCode: Long, acknowledged: Boolean) {
+        ctx.prefs().edit().putBoolean("$KEY_OEM_SETUP_ACK_PREFIX$versionCode", acknowledged).apply()
+    }
+
+    fun isOemSetupAcknowledged(ctx: Context, versionCode: Long): Boolean =
+        ctx.prefs().getBoolean("$KEY_OEM_SETUP_ACK_PREFIX$versionCode", false)
+
+    fun saveAuthRecoveryNotifiedDate(ctx: Context, shiftDateYmd: String?) {
+        val editor = ctx.prefs().edit()
+        if (shiftDateYmd == null) {
+            editor.remove(KEY_AUTH_RECOVERY_NOTIFIED_DATE)
+        } else {
+            editor.putString(KEY_AUTH_RECOVERY_NOTIFIED_DATE, shiftDateYmd)
+        }
+        editor.apply()
+    }
+
+    fun getAuthRecoveryNotifiedDate(ctx: Context): String? =
+        ctx.prefs().getString(KEY_AUTH_RECOVERY_NOTIFIED_DATE, null)
+
+    fun saveActiveMode(ctx: Context, mode: ActiveTrackingMode) {
+        ctx.prefs().edit().putString(KEY_ACTIVE_MODE, mode.name).apply()
+    }
+
+    fun getActiveMode(ctx: Context): ActiveTrackingMode {
+        val raw = ctx.prefs().getString(KEY_ACTIVE_MODE, null)
+        if (raw != null) {
+            return runCatching { ActiveTrackingMode.valueOf(raw) }.getOrDefault(ActiveTrackingMode.NONE)
+        }
+        return if (isTracking(ctx)) ActiveTrackingMode.LEGACY else ActiveTrackingMode.NONE
+    }
 
     fun saveCallbackDispatcherHandleKey(ctx: Context, callbackHandle: Long) {
         ctx.prefs()
@@ -82,16 +127,29 @@ internal object SharedPrefsUtil {
 
     fun distanceFilter(ctx: Context): Float = ctx.prefs().getFloat(KEY_DISTANCE_FILTER, 0.0f)
 
-    //NotificationConfig
+    fun saveNotificationTitle(ctx: Context, notificationTitle: String?) {
+        val editor = ctx.prefs().edit()
+        if (notificationTitle.isNullOrBlank()) {
+            editor.remove(KEY_NOTIFICATION_TITLE)
+        } else {
+            editor.putString(KEY_NOTIFICATION_TITLE, notificationTitle)
+        }
+        editor.apply()
+    }
+
+    fun getNotificationTitle(ctx: Context): String? =
+        ctx.prefs().getString(KEY_NOTIFICATION_TITLE, null)
+
     fun saveNotificationConfig(
         ctx: Context,
         notificationBody: String,
         notificationIcon: String?,
         cancelTrackingActionText: String,
         enableNotificationLocationUpdates: Boolean,
-        enableCancelTrackingAction: Boolean
+        enableCancelTrackingAction: Boolean,
+        notificationTitle: String? = null
     ) {
-        ctx.prefs()
+        val editor = ctx.prefs()
             .edit()
             .putString(KEY_NOTIFICATION_BODY, notificationBody)
             .putString(KEY_NOTIFICATION_ICON, notificationIcon)
@@ -101,7 +159,14 @@ internal object SharedPrefsUtil {
                 enableNotificationLocationUpdates
             )
             .putBoolean(KEY_CANCEL_TRACKING_ACTION_ENABLED, enableCancelTrackingAction)
-            .apply()
+        if (notificationTitle != null) {
+            if (notificationTitle.isBlank()) {
+                editor.remove(KEY_NOTIFICATION_TITLE)
+            } else {
+                editor.putString(KEY_NOTIFICATION_TITLE, notificationTitle)
+            }
+        }
+        editor.apply()
     }
 
     fun getNotificationBody(ctx: Context): String =

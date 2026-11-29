@@ -3,6 +3,11 @@ import 'dart:ui';
 import 'package:background_location_tracker/src/model/config/android_config.dart';
 import 'package:background_location_tracker/src/model/config/background_location_tracker_config.dart';
 import 'package:background_location_tracker/src/model/config/ios_config.dart';
+import 'package:background_location_tracker/src/model/managed/flush_result.dart';
+import 'package:background_location_tracker/src/model/managed/fresh_location.dart';
+import 'package:background_location_tracker/src/model/managed/managed_tracking_config.dart';
+import 'package:background_location_tracker/src/model/managed/oem_settings_result.dart';
+import 'package:background_location_tracker/src/model/managed/tracking_status.dart';
 import 'package:flutter/services.dart';
 
 class ForegroundChannel {
@@ -72,6 +77,118 @@ class ForegroundChannel {
 
   static Future<dynamic> checkAutoStart() =>
       _foregroundChannel.invokeMethod('checkAutoStart');
+
+  static Future<bool> startManagedTracking(ManagedTrackingConfig config) async {
+    try {
+      final result = await _foregroundChannel.invokeMethod<bool>(
+        'startManagedTracking',
+        config.toMap(),
+      );
+      return result == true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<FlushResult> stopManagedTracking({
+    required String reason,
+    bool flushFirst = false,
+    int flushTimeoutMs = 5000,
+  }) async {
+    try {
+      final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
+        'stopManagedTracking',
+        <String, dynamic>{
+          'reason': reason,
+          'flush_first': flushFirst,
+          'flush_timeout_ms': flushTimeoutMs,
+        },
+      );
+      if (result == null) return FlushResult.empty();
+      return FlushResult.fromMap(result);
+    } on MissingPluginException {
+      return FlushResult.empty();
+    }
+  }
+
+  static Future<FlushResult> flushPendingLocations({
+    int timeoutMs = 5000,
+  }) async {
+    try {
+      final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
+        'flushPendingLocations',
+        <String, dynamic>{'timeout_ms': timeoutMs},
+      );
+      if (result == null) return FlushResult.empty();
+      return FlushResult.fromMap(result);
+    } on MissingPluginException {
+      return FlushResult.empty();
+    }
+  }
+
+  static Future<bool> syncAuthCredentials({
+    required String accessToken,
+    String? baseUrl,
+    String? endpointPath,
+    String? empId,
+    Map<String, String>? headers,
+  }) async {
+    try {
+      final args = <String, dynamic>{'access_token': accessToken};
+      if (baseUrl != null) args['base_url'] = baseUrl;
+      if (endpointPath != null) args['endpoint_path'] = endpointPath;
+      if (empId != null) args['emp_id'] = empId;
+      if (headers != null) args['headers'] = headers;
+      final result = await _foregroundChannel.invokeMethod<bool>(
+        'syncAuthCredentials',
+        args,
+      );
+      return result == true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<TrackingStatus> getTrackingStatus() async {
+    try {
+      final result = await _foregroundChannel
+          .invokeMethod<Map<Object?, Object?>>('getTrackingStatus');
+      if (result == null) return TrackingStatus.inactive();
+      return TrackingStatus.fromMap(result);
+    } on MissingPluginException {
+      return TrackingStatus.inactive();
+    }
+  }
+
+  static Future<FreshLocation?> getCurrentLocation({
+    int timeoutMs = 12000,
+    int maxAgeMs = 20000,
+  }) async {
+    final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
+      'getCurrentLocation',
+      <String, dynamic>{
+        'timeout_ms': timeoutMs,
+        'max_age_ms': maxAgeMs,
+      },
+    );
+    if (result == null) return null;
+    return FreshLocation.fromMap(result);
+  }
+
+  static Future<OemSettingsResult> openOemBatterySettings({
+    bool markAcknowledged = false,
+  }) async {
+    try {
+      final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
+        'openOemBatterySettings',
+        <String, dynamic>{'mark_acknowledged': markAcknowledged},
+      );
+      if (result == null) return OemSettingsResult.unsupported();
+      return OemSettingsResult.fromMap(result);
+    } on MissingPluginException {
+      return OemSettingsResult.unsupported();
+    }
+  }
 }
 
 String _activityTypeString(ActivityType activityType) {
