@@ -5,3 +5,6 @@ export 'src/model/background_location_update_data.dart';
 export 'src/model/config/android_config.dart';
 export 'src/model/config/background_location_tracker_config.dart';
 export 'src/model/config/ios_config.dart';
+export 'src/model/fresh_location.dart';
+export 'src/model/oem_settings_result.dart';
+export 'src/model/tracking_status.dart';

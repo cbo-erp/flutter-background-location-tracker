@@ -1,17 +1,14 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:background_location_tracker/background_location_tracker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 @pragma('vm:entry-point')
 void backgroundCallback() {
   BackgroundLocationTrackerManager.handleBackgroundUpdated(
-    (data) async => Repo().update(data),
+    (data) => LocationDao().saveLocation(data),
   );
 }
 
@@ -22,9 +19,10 @@ Future<void> main() async {
     config: const BackgroundLocationTrackerConfig(
       loggingEnabled: true,
       androidConfig: AndroidConfig(
-        notificationIcon: 'explore',
-        trackingInterval: Duration(seconds: 4),
+        trackingInterval: Duration(minutes: 2),
         distanceFilterMeters: null,
+        enableNotificationLocationUpdates: true,
+        enableCancelTrackingAction: false,
       ),
       iOSConfig: IOSConfig(
         activityType: ActivityType.FITNESS,
@@ -34,27 +32,29 @@ Future<void> main() async {
     ),
   );
 
-  runApp(MyApp());
+  runApp(const MyApp());
 }
 
-@override
 class MyApp extends StatefulWidget {
-  const MyApp({Key? key}) : super(key: key);
+  const MyApp({super.key});
 
   @override
   MyAppState createState() => MyAppState();
 }
 
 class MyAppState extends State<MyApp> {
-  var isTracking = false;
+  bool isTracking = false;
+  String _statusSummary = 'Tap "Get Tracking Status" to inspect.';
+  String _oneShotSummary = 'No one-shot fix yet.';
+  String _oemSummary = 'No OEM action yet.';
 
   Timer? _timer;
-  List<String> _locations = [];
+  List<String> _locations = <String>[];
 
   @override
   void initState() {
     super.initState();
-    _getTrackingStatus();
+    _refreshTrackingStatus();
     _startLocationsUpdatesStream();
   }
 
@@ -71,82 +71,118 @@ class MyAppState extends State<MyApp> {
         appBar: AppBar(
           title: const Text('Plugin example app'),
         ),
-        body: SizedBox(
-          width: double.infinity,
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Column(
-                  children: [
-                    MaterialButton(
-                      onPressed: _requestLocationPermission,
-                      child: const Text('Request location permission'),
-                    ),
-                    if (Platform.isAndroid) ...[
-                      const Text('Permission on android is only needed starting from sdk 33.'),
-                    ],
-                    MaterialButton(
+              const Text(
+                'Permissions & Device Setup',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  ElevatedButton(
+                    onPressed: _requestLocationPermission,
+                    child: const Text('Location Permission'),
+                  ),
+                  if (Platform.isAndroid)
+                    ElevatedButton(
                       onPressed: _requestNotificationPermission,
-                      child: const Text('Request Notification permission'),
+                      child: const Text('Notification Permission'),
                     ),
-                    MaterialButton(
-                      child: const Text('Send notification'),
-                      onPressed: () => sendNotification('Hello from another world'),
-                    ),
-                    MaterialButton(
-                      onPressed: isTracking
-                          ? null
-                          : () async {
-                              await BackgroundLocationTrackerManager.startTracking();
-                              setState(() => isTracking = true);
-                            },
-                      child: const Text('Start Tracking'),
-                    ),
-                    MaterialButton(
-                      onPressed: isTracking
-                          ? () async {
-                              await LocationDao().clear();
-                              await _getLocations();
-                              await BackgroundLocationTrackerManager.stopTracking();
-                              setState(() => isTracking = false);
-                            }
-                          : null,
-                      child: const Text('Stop Tracking'),
-                    ),
-                  ],
-                ),
+                  ElevatedButton(
+                    onPressed: _openOemSettings,
+                    child: const Text('OEM Battery Settings'),
+                  ),
+                ],
+              ),
+              Text(_oemSummary, style: const TextStyle(fontSize: 12)),
+              const Divider(),
+              const Text(
+                'One-Shot GPS (getCurrentLocation)',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              ElevatedButton(
+                onPressed: _fetchOneShotLocation,
+                child: const Text('Get Current Location'),
+              ),
+              Text(_oneShotSummary, style: const TextStyle(fontSize: 12)),
+              const Divider(),
+              const Text(
+                'Background Isolate Delivery (v1.8.0)',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  ElevatedButton(
+                    onPressed: isTracking ? null : _startTracking,
+                    child: const Text('Start Tracking'),
+                  ),
+                  ElevatedButton(
+                    onPressed: _flushPending,
+                    child: const Text('Flush Pending'),
+                  ),
+                  ElevatedButton(
+                    onPressed: isTracking
+                        ? () => _stopTracking(clearPending: false)
+                        : null,
+                    child: const Text('Stop (Keep Queue)'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => _stopTracking(clearPending: true),
+                    child: const Text('Stop & Clear'),
+                  ),
+                  ElevatedButton(
+                    onPressed: _refreshTrackingStatus,
+                    child: const Text('Get Tracking Status'),
+                  ),
+                ],
+              ),
+              Text(_statusSummary, style: const TextStyle(fontSize: 12)),
+              const Divider(),
+              const Text(
+                'Simple Start / Stop (No Rule)',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  ElevatedButton(
+                    onPressed: isTracking
+                        ? null
+                        : () async {
+                            await BackgroundLocationTrackerManager
+                                .startTracking();
+                            await _refreshTrackingStatus();
+                          },
+                    child: const Text('Start Tracking'),
+                  ),
+                  ElevatedButton(
+                    onPressed: isTracking
+                        ? () async {
+                            await LocationDao().clear();
+                            await _getLocations();
+                            await BackgroundLocationTrackerManager
+                                .stopTracking();
+                            await _refreshTrackingStatus();
+                          }
+                        : null,
+                    child: const Text('Stop Tracking'),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
-              Container(
-                color: Colors.black12,
-                height: 2,
-              ),
-              const Text('Locations'),
-              MaterialButton(
-                onPressed: _getLocations,
-                child: const Text('Refresh locations'),
-              ),
-              Expanded(
-                child: Builder(
-                  builder: (context) {
-                    if (_locations.isEmpty) {
-                      return const Text('No locations saved');
-                    }
-                    return ListView.builder(
-                      itemCount: _locations.length,
-                      itemBuilder: (context, index) => Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
-                        ),
-                        child: Text(
-                          _locations[index],
-                        ),
-                      ),
-                    );
-                  },
+              Text('Received callback locations (${_locations.length}):'),
+              for (final loc in _locations.take(10))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(loc, style: const TextStyle(fontSize: 11)),
                 ),
-              ),
             ],
           ),
         ),
@@ -154,31 +190,107 @@ class MyAppState extends State<MyApp> {
     );
   }
 
-  Future<void> _getTrackingStatus() async {
-    isTracking = await BackgroundLocationTrackerManager.isTracking();
-    setState(() {});
+  Future<void> _refreshTrackingStatus() async {
+    try {
+      final tracking = await BackgroundLocationTrackerManager.isTracking();
+      final status = await BackgroundLocationTrackerManager.getTrackingStatus();
+      setState(() {
+        isTracking = tracking;
+        _statusSummary = 'active=${status.isActive} service=${status.serviceRunning} '
+            'pending=${status.pendingDeliveryCount} quarantined=${status.quarantinedCount} '
+            'lastCap=${status.lastCapturedMs} lastDel=${status.lastDeliveredMs} '
+            'oem=${status.oemManufacturer} manualSetup=${status.oemNeedsManualSetup} '
+            'fine=${status.hasFineLocation} bg=${status.hasBackgroundLocation} '
+            'notif=${status.hasNotifications} ignoreOpt=${status.ignoringBatteryOpt} '
+            'err=${status.lastError}';
+      });
+    } catch (e) {
+      setState(() => _statusSummary = 'Status error: $e');
+    }
+  }
+
+  Future<void> _startTracking() async {
+    try {
+      await BackgroundLocationTrackerManager.startTracking();
+      setState(() => _statusSummary = 'startTracking -> started');
+      await _refreshTrackingStatus();
+    } catch (e) {
+      setState(() => _statusSummary = 'startTracking error: $e');
+    }
+  }
+
+  Future<void> _flushPending() async {
+    try {
+      final queued = await BackgroundLocationTrackerManager.flushPendingUpdates();
+      setState(() => _statusSummary = 'flushPendingUpdates -> queued=$queued');
+      await _refreshTrackingStatus();
+    } catch (e) {
+      setState(() => _statusSummary = 'flush error: $e');
+    }
+  }
+
+  Future<void> _stopTracking({required bool clearPending}) async {
+    try {
+      await BackgroundLocationTrackerManager.stopTracking(
+        clearPending: clearPending,
+      );
+      setState(() => _statusSummary = 'stopTracking(clearPending: $clearPending)');
+      await _refreshTrackingStatus();
+    } catch (e) {
+      setState(() => _statusSummary = 'stop error: $e');
+    }
+  }
+
+  Future<void> _fetchOneShotLocation() async {
+    setState(() => _oneShotSummary = 'Fetching...');
+    try {
+      final loc = await BackgroundLocationTrackerManager.getCurrentLocation(
+        timeoutMs: 12000,
+        maxAgeMs: 20000,
+      );
+      setState(() {
+        _oneShotSummary = loc == null
+            ? 'Timed out (null)'
+            : 'lat=${loc.latitude.toStringAsFixed(6)}, '
+                'lon=${loc.longitude.toStringAsFixed(6)}, '
+                'acc=${loc.accuracy.toStringAsFixed(1)}m, mock=${loc.isMock}';
+      });
+    } catch (e) {
+      setState(() => _oneShotSummary = 'Error: $e');
+    }
+  }
+
+  Future<void> _openOemSettings() async {
+    try {
+      final res = await BackgroundLocationTrackerManager.openOemBatterySettings(
+        markAcknowledged: false,
+      );
+      setState(
+        () => _oemSummary = 'opened=${res.opened} oem=${res.manufacturer} '
+            'comp=${res.componentOpened} fallback=${res.usedFallback} '
+            'ack=${res.acknowledged}',
+      );
+    } catch (e) {
+      setState(() => _oemSummary = 'Error: $e');
+    }
   }
 
   Future<void> _requestLocationPermission() async {
-    final result = await Permission.location.request();
-    if (result == PermissionStatus.granted) {
-      print('GRANTED'); // ignore: avoid_print
-    } else {
-      print('NOT GRANTED'); // ignore: avoid_print
+    await Permission.locationWhenInUse.request();
+    if (Platform.isAndroid) {
+      await Permission.locationAlways.request();
     }
+    await _refreshTrackingStatus();
   }
 
   Future<void> _requestNotificationPermission() async {
-    final result = await Permission.notification.request();
-    if (result == PermissionStatus.granted) {
-      print('GRANTED'); // ignore: avoid_print
-    } else {
-      print('NOT GRANTED'); // ignore: avoid_print
-    }
+    await Permission.notification.request();
+    await _refreshTrackingStatus();
   }
 
   Future<void> _getLocations() async {
     final locations = await LocationDao().getLocations();
+    if (!mounted) return;
     setState(() {
       _locations = locations;
     });
@@ -186,73 +298,28 @@ class MyAppState extends State<MyApp> {
 
   void _startLocationsUpdatesStream() {
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(milliseconds: 250), (timer) => _getLocations());
-  }
-}
-
-class Repo {
-  static Repo? _instance;
-
-  Repo._();
-
-  factory Repo() => _instance ??= Repo._();
-
-  Future<void> update(BackgroundLocationUpdateData data) async {
-    final text = 'Location Update: Lat: ${data.lat} Lon: ${data.lon}';
-    print(text); // ignore: avoid_print
-    sendNotification(text);
-    await LocationDao().saveLocation(data);
+    _timer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _getLocations(),
+    );
   }
 }
 
 class LocationDao {
-  static const _locationsKey = 'background_updated_locations';
-  static const _locationSeparator = '-/-/-/';
-
   static LocationDao? _instance;
+  static final List<String> locationsMain = <String>[];
 
   LocationDao._();
 
   factory LocationDao() => _instance ??= LocationDao._();
 
-  SharedPreferences? _prefs;
-
-  Future<SharedPreferences> get prefs async => _prefs ??= await SharedPreferences.getInstance();
-
   Future<void> saveLocation(BackgroundLocationUpdateData data) async {
-    final locations = await getLocations();
-    locations.add('${DateTime.now().toIso8601String()}       ${data.lat},${data.lon}');
-    await (await prefs).setString(_locationsKey, locations.join(_locationSeparator));
+    locationsMain.add(
+      '${DateTime.now().toIso8601String()} ${data.lat},${data.lon}',
+    );
   }
 
-  Future<List<String>> getLocations() async {
-    final prefs = await this.prefs;
-    await prefs.reload();
-    final locationsString = prefs.getString(_locationsKey);
-    if (locationsString == null) return [];
-    return locationsString.split(_locationSeparator);
-  }
+  Future<List<String>> getLocations() async => locationsMain;
 
-  Future<void> clear() async => (await prefs).clear();
-}
-
-void sendNotification(String text) {
-  const settings = InitializationSettings(
-    android: AndroidInitializationSettings('app_icon'),
-    iOS: DarwinInitializationSettings(
-      requestAlertPermission: false,
-      requestBadgePermission: false,
-      requestSoundPermission: false,
-    ),
-  );
-  FlutterLocalNotificationsPlugin().initialize(settings);
-  FlutterLocalNotificationsPlugin().show(
-    Random().nextInt(9999),
-    'Title',
-    text,
-    const NotificationDetails(
-      android: AndroidNotificationDetails('test_notification', 'Test'),
-      iOS: DarwinNotificationDetails(),
-    ),
-  );
+  Future<void> clear() async => locationsMain.clear();
 }

@@ -63,7 +63,7 @@ void main() {
     expect(data == data3, false);
 
     expect(data.toString(),
-        'BackgroundLocationUpdateData(lat: 51.45, lon: 4.5, horizontalAccuracy: 1.2, alt: 42.3, verticalAccuracy: 0.3, course: 128.3, courseAccuracy: 14.3, speed: 12.2, speedAccuracy: 0.9)');
+        'BackgroundLocationUpdateData(lat: 51.45, lon: 4.5, horizontalAccuracy: 1.2, alt: 42.3, verticalAccuracy: 0.3, course: 128.3, courseAccuracy: 14.3, speed: 12.2, speedAccuracy: 0.9, timestampMs: 0, isMock: false)');
 
     expect(data.hashCode == data2.hashCode, true);
     expect(data.hashCode == data3.hashCode, false);

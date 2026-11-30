@@ -1,26 +1,21 @@
 package com.icapps.background_location_tracker
 
-import android.app.Activity
-import android.app.Application
 import android.content.Context
-import android.os.Bundle
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
 import com.icapps.background_location_tracker.flutter.FlutterBackgroundManager
 import com.icapps.background_location_tracker.flutter.FlutterLifecycleAdapter
 import com.icapps.background_location_tracker.utils.ActivityCounter
 import com.icapps.background_location_tracker.utils.Logger
+import com.icapps.background_location_tracker.utils.SharedPrefsUtil
+import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
-import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
-import io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding
-import io.flutter.embedding.engine.FlutterEngine
 
 class BackgroundLocationTrackerPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private var lifecycle: Lifecycle? = null
@@ -32,19 +27,22 @@ class BackgroundLocationTrackerPlugin : FlutterPlugin, MethodCallHandler, Activi
         applicationContext = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, FOREGROUND_CHANNEL_NAME)
         channel?.setMethodCallHandler(this)
-        
+
         if (methodCallHelper == null) {
             methodCallHelper = MethodCallHelper.getInstance(binding.applicationContext)
         }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPluginBinding) {
+        val ctx = applicationContext ?: binding.applicationContext
         channel?.setMethodCallHandler(null)
         channel = null
         applicationContext = null
-        
-        // Clean up the background manager when plugin is detached
-        FlutterBackgroundManager.cleanup()
+
+        // Do not wipe the shared static background channel while legacy tracking is active.
+        if (!SharedPrefsUtil.isTracking(ctx)) {
+            FlutterBackgroundManager.cleanup()
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
@@ -54,6 +52,9 @@ class BackgroundLocationTrackerPlugin : FlutterPlugin, MethodCallHandler, Activi
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         lifecycle = FlutterLifecycleAdapter.getActivityLifecycle(binding)
         ActivityCounter.attach(binding.activity)
+        if (methodCallHelper == null) {
+            methodCallHelper = MethodCallHelper.getInstance(binding.activity.applicationContext)
+        }
         methodCallHelper?.let {
             lifecycle?.removeObserver(it)
             lifecycle?.addObserver(it)
@@ -72,13 +73,12 @@ class BackgroundLocationTrackerPlugin : FlutterPlugin, MethodCallHandler, Activi
 
     companion object {
         private const val TAG = "FBLTPlugin"
-        private const val FOREGROUND_CHANNEL_NAME = "com.icapps.background_location_tracker/foreground_channel"
+        private const val FOREGROUND_CHANNEL_NAME =
+            "com.icapps.background_location_tracker/foreground_channel"
 
-        // New static properties for background execution
         private var flutterEngine: FlutterEngine? = null
         private var isEngineInitialized = false
 
-        // For compatibility with older plugins
         @Deprecated("Use FlutterEngine's plugin registry instead")
         private var pluginRegistrantCallback: ((FlutterEngine) -> Unit)? = null
 
@@ -88,13 +88,13 @@ class BackgroundLocationTrackerPlugin : FlutterPlugin, MethodCallHandler, Activi
             pluginRegistrantCallback = callback
         }
 
-        // Method to get or create the Flutter engine for background execution
         @JvmStatic
         fun getFlutterEngine(context: Context): FlutterEngine {
             synchronized(this) {
                 if (flutterEngine == null || !isEngineInitialized) {
                     Logger.debug(TAG, "Creating new Flutter engine for background execution")
                     flutterEngine = FlutterEngine(context).also { engine ->
+                        @Suppress("DEPRECATION")
                         pluginRegistrantCallback?.invoke(engine)
                         isEngineInitialized = true
                         Logger.debug(TAG, "Flutter engine created and initialized")
@@ -105,84 +105,25 @@ class BackgroundLocationTrackerPlugin : FlutterPlugin, MethodCallHandler, Activi
                 return flutterEngine!!
             }
         }
-        
-        // Method to properly cleanup the Flutter engine
+
         @JvmStatic
         fun cleanupFlutterEngine() {
             synchronized(this) {
                 flutterEngine?.let { engine ->
                     try {
                         Logger.debug(TAG, "Cleaning up Flutter engine")
-                        // Stop the Dart isolate if it's running
                         if (engine.dartExecutor.isExecutingDart) {
                             engine.dartExecutor.onDetachedFromJNI()
                         }
-                        // Destroy the engine
                         engine.destroy()
                         Logger.debug(TAG, "Flutter engine destroyed")
                     } catch (e: Exception) {
-                        // Log the exception but don't crash
                         Logger.debug(TAG, "Error during Flutter engine cleanup: ${e.message}")
                     }
                     flutterEngine = null
                     isEngineInitialized = false
                 }
             }
-        }
-    }
-
-    @Deprecated("Use the Android embedding v2 instead")
-    private class ProxyLifecycleProvider internal constructor(activity: Activity) : Application.ActivityLifecycleCallbacks, LifecycleOwner {
-        override val lifecycle = LifecycleRegistry(this)
-        private val registrarActivityHashCode: Int = activity.hashCode()
-
-        init {
-            activity.application.registerActivityLifecycleCallbacks(this)
-        }
-
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-            if (activity.hashCode() != registrarActivityHashCode) {
-                return
-            }
-            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-        }
-
-        override fun onActivityStarted(activity: Activity) {
-            if (activity.hashCode() != registrarActivityHashCode) {
-                return
-            }
-            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        }
-
-        override fun onActivityResumed(activity: Activity) {
-            if (activity.hashCode() != registrarActivityHashCode) {
-                return
-            }
-            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-        }
-
-        override fun onActivityPaused(activity: Activity) {
-            if (activity.hashCode() != registrarActivityHashCode) {
-                return
-            }
-            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        }
-
-        override fun onActivityStopped(activity: Activity) {
-            if (activity.hashCode() != registrarActivityHashCode) {
-                return
-            }
-            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        }
-
-        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-
-        override fun onActivityDestroyed(activity: Activity) {
-            if (activity.hashCode() != registrarActivityHashCode) {
-                return
-            }
-            activity.application.unregisterActivityLifecycleCallbacks(this)
-            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         }
     }
 }

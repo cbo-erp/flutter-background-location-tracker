@@ -1,3 +1,9 @@
+## 1.8.0 - 2026-11-30
+- **BREAKING:** Removed managed HTTP sync engine (`startManagedTracking`, `stopManagedTracking`, `flushPendingLocations`, `syncAuthCredentials`, `ManagedTrackingConfig`, `FlushResult`, `OkHttp`). The plugin is now 100% API-agnostic and storage-agnostic; host apps own storage, auth, and server sync inside `BackgroundLocationTrackerManager.handleBackgroundUpdated(...)`.
+- Unified Android capture onto OS-managed FLP `PendingIntent` -> `LocationUpdateReceiver` + SQLite WAL `PendingDeliveryStore` (`blt_delivery.db`, 2000-row FIFO, 48h TTL) + `DeliveryWorker` with strict Dart ACK (`true` deletes row, `false`/exception retains & retries).
+- Added full iOS parity: `PendingDeliveryStore.swift` (file-backed JSON, excluded from iCloud backup), interval throttling, accuracy filtering, `isMock` detection, serial `DispatchQueue` ACK drain, `UNUserNotificationCenter` status, and fixed `ForegroundChannel.isTracking` desync.
+- Added `timestampMs` & `isMock` to `BackgroundLocationUpdateData`, `stopTracking({clearPending})`, `flushPendingUpdates()`, uncancellable foreground notifications (`enableCancelTrackingAction` defaults to `false`, iOS local tracking notification, automatic stop if location permission is revoked), and updated `TrackingStatus` (`serviceRunning`, `pendingDeliveryCount`, `lastDeliveredMs`). See `MIGRATION.md`.
+
 ## 1.6.1 - 2025-07-17
 - Fixed callback being called once in Android (improved handling) (#91)
 - Fixed "FlutterJNI.loadLibrary/prefetchDefaultFontManager/init called more than once"

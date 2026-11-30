@@ -1,116 +1,142 @@
 package com.icapps.background_location_tracker.service
 
-import android.app.ActivityManager
+import android.Manifest
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
+import android.content.pm.PackageManager
 import android.location.Location
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
-import androidx.localbroadcastmanager.content.LocalBroadcastManager
-import com.google.android.gms.location.FusedLocationProviderClient
-import com.google.android.gms.location.LocationCallback
+import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationRequest
-import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.icapps.background_location_tracker.delivery.LocationUpdateReceiver
+import com.icapps.background_location_tracker.delivery.PendingDeliveryStore
+import com.icapps.background_location_tracker.delivery.TrackingWatchdogWorker
 import com.icapps.background_location_tracker.flutter.FlutterBackgroundManager
-import com.icapps.background_location_tracker.utils.ActivityCounter
 import com.icapps.background_location_tracker.utils.Logger
 import com.icapps.background_location_tracker.utils.NotificationUtil
 import com.icapps.background_location_tracker.utils.SharedPrefsUtil
-import java.io.PrintWriter
-import java.io.StringWriter
-
-private const val timeOut = 24 * 60 * 60 * 1000L /*24 hours max */
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class LocationUpdatesService : Service() {
     private val binder: IBinder = LocalBinder()
-
-    /**
-     * Used to check whether the bound activity has really gone away and not unbound as part of an
-     * orientation change. We create a foreground service notification only if the former takes
-     * place.
-     */
-    private var changingConfiguration = false
-
-    /**
-     * Contains parameters used by [com.google.android.gms.location.FusedLocationProviderApi].
-     */
-    private var locationRequest: LocationRequest? = null
-
-    /**
-     * Provides access to the Fused Location Provider API.
-     */
-    private var fusedLocationClient: FusedLocationProviderClient? = null
-
-    /**
-     * Callback for changes in location.
-     */
-    private var locationCallback: LocationCallback? = null
-
-    private var wakeLock: PowerManager.WakeLock? = null
-
-    /**
-     * The current location.
-     */
     private var location: Location? = null
 
     override fun onCreate() {
         Logger.debug(TAG, "ON CREATE SERVICE")
-        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        locationCallback = object : LocationCallback() {
-            override fun onLocationResult(locationResult: LocationResult) {
-                super.onLocationResult(locationResult)
-                onNewLocation(locationResult.lastLocation)
-            }
-        }
-        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mijnmooiestraat:location_updates")
-        createLocationRequest()
-        getLastLocation()
-
-        if (SharedPrefsUtil.isTracking(this)) {
-            startTracking()
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Logger.debug(TAG, "Service started")
+        Logger.debug(TAG, "Service onStartCommand")
+
         val startedFromNotification = intent?.getBooleanExtra(
             EXTRA_STARTED_FROM_NOTIFICATION,
             false
         ) ?: false
-
-        // We got here because the user decided to remove location updates from the notification.
         if (startedFromNotification) {
-            stopTracking()
+            stopCaptureInternal(applicationContext, clearPending = false)
+            FlutterBackgroundManager.forceCleanup()
             stopSelf()
+            return START_NOT_STICKY
         }
 
-        // Tells the system to try to recreate the service after it has been killed.
+        val launchedAsForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) ?: false
+        val validSession = SharedPrefsUtil.isTracking(this)
+        val hasPermission = hasLocationPermission(this)
+
+        if (!validSession || !hasPermission) {
+            Logger.warning(
+                TAG,
+                "Stopping service: validSession=$validSession hasPermission=$hasPermission"
+            )
+            if (launchedAsForeground) {
+                runCatching { NotificationUtil.startForeground(this, location) }
+            }
+            isRunning.set(false)
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (!promoteToForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        registerFlpPendingIntent(applicationContext)
         return START_STICKY
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        changingConfiguration = true
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        Logger.debug(TAG, "onTaskRemoved")
     }
 
-    override fun onBind(intent: Intent): IBinder? {
-        // Called when a client (MainActivity in case of this sample) comes to the foreground
-        // and binds with this service. The service should cease to be a foreground service
-        // when that happens.
+    override fun onLowMemory() {
+        super.onLowMemory()
+        Logger.warning(TAG, "onLowMemory")
+    }
+
+    @Deprecated("Deprecated in API 35; kept for API 34 compatibility")
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout("FGS_TIMEOUT")
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout("FGS_TIMEOUT")
+    }
+
+    private fun handleForegroundTimeout(reason: String) {
+        Logger.warning(TAG, "Foreground service timeout triggered: $reason")
+        isRunning.set(false)
+        NotificationUtil.showTrackingRecoveryNotification(applicationContext, reason)
+        stopForegroundCompat()
+        stopSelf()
+    }
+
+    override fun onBind(intent: Intent): IBinder {
         Logger.debug(TAG, "OnBind")
-        stopForegroundService()
-        changingConfiguration = false
         return binder
     }
 
-    private fun stopForegroundService() {
+    override fun onRebind(intent: Intent) {
+        Logger.debug(TAG, "OnRebind")
+        super.onRebind(intent)
+    }
+
+    override fun onUnbind(intent: Intent): Boolean {
+        Logger.debug(TAG, "Last client unbound from service")
+        return true
+    }
+
+    override fun onDestroy() {
+        Logger.debug(TAG, "Destroy")
+        isRunning.set(false)
+        if (!SharedPrefsUtil.isTracking(this)) {
+            FlutterBackgroundManager.forceCleanup()
+        }
+        super.onDestroy()
+    }
+
+    private fun promoteToForeground(): Boolean {
+        return try {
+            NotificationUtil.startForeground(this, location)
+            isRunning.set(true)
+            true
+        } catch (e: Exception) {
+            Logger.error(TAG, "Failed to promote LocationUpdatesService to foreground: ${e.message}")
+            isRunning.set(false)
+            NotificationUtil.showTrackingRecoveryNotification(applicationContext, "FGS_START_BLOCKED")
+            false
+        }
+    }
+
+    private fun stopForegroundCompat() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -119,178 +145,105 @@ internal class LocationUpdatesService : Service() {
         }
     }
 
-    override fun onRebind(intent: Intent) {
-        // Called when a client (MainActivity in case of this sample) returns to the foreground
-        // and binds once again with this service. The service should cease to be a foreground
-        // service when that happens.
-        Logger.debug(TAG, "OnRebind")
-        stopForegroundService()
-        changingConfiguration = false
-        super.onRebind(intent)
-    }
-
-    override fun onUnbind(intent: Intent): Boolean {
-        Logger.debug(TAG, "Last client unbound from service")
-
-        // Called when the last client (MainActivity in case of this sample) unbinds from this
-        // service. If this method is called due to a configuration change in MainActivity, we
-        // do nothing. Otherwise, we make this service a foreground service.
-
-        try {
-            if (!changingConfiguration && SharedPrefsUtil.isTracking(this)) {
-                Logger.debug(TAG, "Starting foreground service")
-                if (wakeLock?.isHeld != true) {
-                    wakeLock?.acquire(timeOut)
-                }
-                NotificationUtil.startForeground(this, location)
-            }
-        } catch(e:Throwable) {
-            val sw = StringWriter()
-            val pw = PrintWriter(sw)
-            e.printStackTrace(pw)
-            pw.flush()
-            Logger.error(sw.toString(),"onUnbind failed to execute");
-        }
-
-        return true // Ensures onRebind() is called when a client re-binds.
-    }
-
-    override fun onDestroy() {
-        Logger.debug(TAG, "Destroy")
-        if (wakeLock?.isHeld == true) {
-            wakeLock?.release()
-        }
-        
-        // Force clean up Flutter background resources when service is destroyed
-        FlutterBackgroundManager.forceCleanup()
-    }
-
-    /**
-     * Makes a request for location updates. Note that in this sample we merely log the
-     * [SecurityException].
-     */
-    fun startTracking() {
-        wakeLock?.acquire(timeOut)
-
-        Logger.debug(TAG, "Requesting location updates")
-        SharedPrefsUtil.saveIsTracking(this, true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ActivityCounter.isAppInBackground()) {
-            startForegroundService(Intent(applicationContext, LocationUpdatesService::class.java))
-            NotificationUtil.startForeground(this, location)
-        } else {
-            startService(Intent(applicationContext, LocationUpdatesService::class.java))
-        }
-        val locationRequest = locationRequest ?: return
-        val locationCallback = locationCallback ?: return
-        try {
-            fusedLocationClient?.requestLocationUpdates(locationRequest, locationCallback, Looper.myLooper())
-        } catch (unlikely: SecurityException) {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-            SharedPrefsUtil.saveIsTracking(this, false)
-            Logger.error(TAG, "Lost location permission. Could not request updates. $unlikely")
-        }
-    }
-
-    /**
-     * Removes location updates. Note that in this sample we merely log the
-     * [SecurityException].
-     */
-    fun stopTracking() {
-        if (wakeLock?.isHeld == true) {
-            wakeLock?.release();
-        }
-        Logger.debug(TAG, "Removing location updates")
-        val locationCallback = locationCallback ?: return
-        try {
-            fusedLocationClient?.removeLocationUpdates(locationCallback)
-            SharedPrefsUtil.saveIsTracking(this, false)
-            stopSelf()
-        } catch (unlikely: SecurityException) {
-            SharedPrefsUtil.saveIsTracking(this, true)
-            Logger.error(TAG, "Lost location permission. Could not remove updates. $unlikely")
-        }
-    }
-
-    private fun getLastLocation() {
-        try {
-            fusedLocationClient?.lastLocation?.addOnCompleteListener { task ->
-                if (task.isSuccessful && task.result != null) {
-                    location = task.result
-                } else {
-                    Logger.warning(TAG, "Failed to get location.")
-                }
-            }
-        } catch (unlikely: SecurityException) {
-            Logger.error(TAG, "Lost location permission.$unlikely")
-        }
-    }
-
-    private fun onNewLocation(location: Location?) {
-        if (location == null) return;
-        Logger.debug(TAG, "New location: $location")
-        this.location = location
-
-        if (serviceIsRunningInForeground(this)) {
-            if (SharedPrefsUtil.isNotificationLocationUpdatesEnabled(applicationContext)) {
-                Logger.debug(TAG, "Service is running the foreground & notification updates are enabled. So we update the notification")
-                NotificationUtil.showNotification(this, location)
-            }
-            FlutterBackgroundManager.sendLocation(applicationContext, location)
-        } else {
-            val intent = Intent(ACTION_BROADCAST)
-            intent.putExtra(EXTRA_LOCATION, location)
-            LocalBroadcastManager.getInstance(applicationContext).sendBroadcast(intent)
-        }
-    }
-
-    /**
-     * Sets the location request parameters.
-     */
-    private fun createLocationRequest() {
-        val interval = SharedPrefsUtil.trackingInterval(this)
-        val distanceFilter = SharedPrefsUtil.distanceFilter(this)
-        locationRequest = LocationRequest.create()
-            .setInterval(interval)
-            .setFastestInterval(interval / 2)
-            .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-            .setSmallestDisplacement(distanceFilter)
-    }
-
-    /**
-     * Class used for the client Binder.  Since this service runs in the same process as its
-     * clients, we don't need to deal with IPC.
-     */
     inner class LocalBinder : Binder() {
         val service: LocationUpdatesService
             get() = this@LocationUpdatesService
     }
 
-    /**
-     * Returns true if this is a foreground service.
-     *
-     * @param context The [Context].
-     */
-    @Suppress("DEPRECATION")
-    private fun serviceIsRunningInForeground(context: Context): Boolean {
-        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        for (service in manager.getRunningServices(Int.MAX_VALUE)) {
-            if (javaClass.name == service.service.className) {
-                if (service.foreground) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
     companion object {
         private const val PACKAGE_NAME = "com.icapps.background_location_tracker"
         private val TAG = LocationUpdatesService::class.java.simpleName
+        private const val FLP_PENDING_INTENT_REQUEST_CODE = 4201
 
         const val ACTION_BROADCAST = "$PACKAGE_NAME.broadcast"
         const val EXTRA_LOCATION = "$PACKAGE_NAME.location"
         const val EXTRA_STARTED_FROM_NOTIFICATION = "$PACKAGE_NAME.started_from_notification"
+        const val EXTRA_FOREGROUND_START = "$PACKAGE_NAME.foreground_start"
+
+        val isRunning = AtomicBoolean(false)
+
+        internal fun hasLocationPermission(ctx: Context): Boolean {
+            val fineGranted = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            val coarseGranted = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            return fineGranted || coarseGranted
+        }
+
+        internal fun buildFlpPendingIntent(context: Context): PendingIntent {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, LocationUpdateReceiver::class.java)
+            var flags = PendingIntent.FLAG_UPDATE_CURRENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                flags = flags or PendingIntent.FLAG_MUTABLE
+            }
+            return PendingIntent.getBroadcast(appCtx, FLP_PENDING_INTENT_REQUEST_CODE, intent, flags)
+        }
+
+        fun registerFlpPendingIntent(context: Context) {
+            val appCtx = context.applicationContext
+            if (!hasLocationPermission(appCtx)) return
+            val interval = SharedPrefsUtil.trackingInterval(appCtx).coerceAtLeast(1_000L)
+            val distanceFilter = SharedPrefsUtil.distanceFilter(appCtx)
+            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, interval)
+                .setWaitForAccurateLocation(false)
+                .setMinUpdateIntervalMillis(interval / 2)
+                .setMaxUpdateDelayMillis(interval)
+                .setMinUpdateDistanceMeters(distanceFilter)
+                .build()
+            try {
+                LocationServices.getFusedLocationProviderClient(appCtx)
+                    .requestLocationUpdates(request, buildFlpPendingIntent(appCtx))
+            } catch (unlikely: SecurityException) {
+                Logger.error(TAG, "Lost location permission; could not register PendingIntent: $unlikely")
+            }
+        }
+
+        fun removeFlpPendingIntent(context: Context) {
+            val appCtx = context.applicationContext
+            runCatching {
+                LocationServices.getFusedLocationProviderClient(appCtx)
+                    .removeLocationUpdates(buildFlpPendingIntent(appCtx))
+            }.onFailure { err ->
+                Logger.warning(TAG, "Failed removing FLP PendingIntent: ${err.message}")
+            }
+        }
+
+        fun startService(ctx: Context): Boolean {
+            val appCtx = ctx.applicationContext
+            if (!hasLocationPermission(appCtx)) {
+                Logger.warning(TAG, "Cannot start LocationUpdatesService: missing location permission")
+                return false
+            }
+            SharedPrefsUtil.saveIsTracking(appCtx, true)
+            val intent = Intent(appCtx, LocationUpdatesService::class.java).apply {
+                putExtra(EXTRA_FOREGROUND_START, true)
+            }
+            ContextCompat.startForegroundService(appCtx, intent)
+            return true
+        }
+
+        fun stopCaptureInternal(ctx: Context, clearPending: Boolean = false) {
+            val appCtx = ctx.applicationContext
+            SharedPrefsUtil.saveIsTracking(appCtx, false)
+            removeFlpPendingIntent(appCtx)
+            TrackingWatchdogWorker.cancel(appCtx)
+            NotificationUtil.cancelTrackingNotification(appCtx)
+            if (clearPending) {
+                PendingDeliveryStore.getInstance(appCtx).clearAll()
+            }
+            isRunning.set(false)
+            runCatching {
+                appCtx.stopService(Intent(appCtx, LocationUpdatesService::class.java))
+            }
+        }
+
+        fun stopService(ctx: Context, clearPending: Boolean = false) {
+            stopCaptureInternal(ctx, clearPending)
+        }
     }
 }

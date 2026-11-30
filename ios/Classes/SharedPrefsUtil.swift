@@ -1,10 +1,3 @@
-//
-//  SharedPrefsUtil.swift
-//  background_location_tracker
-//
-//  Created by Dimmy Maenhout on 17/12/2020.
-//
-
 import Foundation
 import CoreLocation
 
@@ -16,6 +9,12 @@ struct SharedPrefsUtil {
     private static let KEY_LOGGING_ENABLED = "background.location.tracker.manager.LOGGIN_ENABLED"
     private static let KEY_DISTANCE_FILTER = "background.location.tracker.manager.DISTANCE_FILTER"
     private static let KEY_ACTIVITY_TYPE = "background.location.tracker.manager.KEY_ACTIVITY_TYPE"
+    private static let KEY_TRACKING_INTERVAL_MS = "com.icapps.blt.tracking_interval_ms"
+    private static let KEY_MAX_ACCURACY_METERS = "com.icapps.blt.max_accuracy_meters"
+    private static let KEY_LAST_ACCEPTED_TS_MS = "com.icapps.blt.last_accepted_ts_ms"
+    
+    static let defaultTrackingIntervalMs: Int64 = 10_000
+    static let defaultMaxAccuracyMeters: Double = 100.0
     
     private static let userDefaults = UserDefaults(suiteName: "\(SwiftBackgroundLocationTrackerPlugin.identifier).userDefaults")!
     
@@ -69,8 +68,31 @@ struct SharedPrefsUtil {
     
     static func activityType() -> CLActivityType {
         guard let rawValue: Int = getValue(for: SharedPrefsUtil.KEY_ACTIVITY_TYPE) else { return CLActivityType.other }
-        
-        return CLActivityType.init(rawValue: rawValue) ?? CLActivityType.other
+        return CLActivityType(rawValue: rawValue) ?? CLActivityType.other
+    }
+    
+    static func saveTrackingIntervalMs(_ ms: Int64) {
+        store(ms, key: KEY_TRACKING_INTERVAL_MS)
+    }
+    
+    static func trackingIntervalMs() -> Int64 {
+        return (userDefaults.object(forKey: KEY_TRACKING_INTERVAL_MS) as? NSNumber)?.int64Value ?? defaultTrackingIntervalMs
+    }
+    
+    static func saveMaxAccuracyMeters(_ meters: Double) {
+        store(meters, key: KEY_MAX_ACCURACY_METERS)
+    }
+    
+    static func maxAccuracyMeters() -> Double {
+        return (userDefaults.object(forKey: KEY_MAX_ACCURACY_METERS) as? NSNumber)?.doubleValue ?? defaultMaxAccuracyMeters
+    }
+    
+    static func saveLastAcceptedTimestampMs(_ ms: Int64) {
+        store(ms, key: KEY_LAST_ACCEPTED_TS_MS)
+    }
+    
+    static func lastAcceptedTimestampMs() -> Int64 {
+        return (userDefaults.object(forKey: KEY_LAST_ACCEPTED_TS_MS) as? NSNumber)?.int64Value ?? 0
     }
     
     // MARK: - Helper methods

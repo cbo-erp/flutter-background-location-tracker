@@ -3,6 +3,9 @@ import 'dart:ui';
 import 'package:background_location_tracker/src/model/config/android_config.dart';
 import 'package:background_location_tracker/src/model/config/background_location_tracker_config.dart';
 import 'package:background_location_tracker/src/model/config/ios_config.dart';
+import 'package:background_location_tracker/src/model/fresh_location.dart';
+import 'package:background_location_tracker/src/model/oem_settings_result.dart';
+import 'package:background_location_tracker/src/model/tracking_status.dart';
 import 'package:flutter/services.dart';
 
 class ForegroundChannel {
@@ -39,9 +42,12 @@ class ForegroundChannel {
         'android_config_enable_cancel_tracking_action':
             config.androidConfig.enableCancelTrackingAction,
         'android_distance_filter': config.androidConfig.distanceFilterMeters,
+        'android_max_accuracy_meters': config.androidConfig.maxAccuracyMeters,
         'ios_activity_type': _activityTypeString(config.iOSConfig.activityType),
         'ios_distance_filter': config.iOSConfig.distanceFilterMeters,
         'ios_restart_after_kill': config.iOSConfig.restartAfterKill,
+        'ios_tracking_interval_ms': config.iOSConfig.trackingIntervalMs,
+        'ios_max_accuracy_meters': config.iOSConfig.maxAccuracyMeters,
       },
     );
   }
@@ -63,12 +69,70 @@ class ForegroundChannel {
             config?.cancelTrackingActionText,
         'android_config_enable_cancel_tracking_action':
             config?.enableCancelTrackingAction,
+        'android_max_accuracy_meters': config?.maxAccuracyMeters,
       },
     );
   }
 
-  static Future<void> stopTracking() =>
-      _foregroundChannel.invokeMethod('stopTracking');
+  static Future<void> stopTracking({bool clearPending = false}) =>
+      _foregroundChannel.invokeMethod(
+        'stopTracking',
+        <String, dynamic>{'clear_pending': clearPending},
+      );
+
+  static Future<int> flushPendingUpdates() async {
+    try {
+      final result =
+          await _foregroundChannel.invokeMethod<int>('flushPendingUpdates');
+      return result ?? 0;
+    } on MissingPluginException {
+      return 0;
+    }
+  }
+
+  static Future<dynamic> checkAutoStart() =>
+      _foregroundChannel.invokeMethod('checkAutoStart');
+
+  static Future<TrackingStatus> getTrackingStatus() async {
+    try {
+      final result = await _foregroundChannel
+          .invokeMethod<Map<Object?, Object?>>('getTrackingStatus');
+      if (result == null) return TrackingStatus.inactive();
+      return TrackingStatus.fromMap(result);
+    } on MissingPluginException {
+      return TrackingStatus.inactive();
+    }
+  }
+
+  static Future<FreshLocation?> getCurrentLocation({
+    int timeoutMs = 12000,
+    int maxAgeMs = 20000,
+  }) async {
+    final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
+      'getCurrentLocation',
+      <String, dynamic>{
+        'timeout_ms': timeoutMs,
+        'max_age_ms': maxAgeMs,
+      },
+    );
+    if (result == null) return null;
+    return FreshLocation.fromMap(result);
+  }
+
+  static Future<OemSettingsResult> openOemBatterySettings({
+    bool markAcknowledged = false,
+  }) async {
+    try {
+      final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
+        'openOemBatterySettings',
+        <String, dynamic>{'mark_acknowledged': markAcknowledged},
+      );
+      if (result == null) return OemSettingsResult.unsupported();
+      return OemSettingsResult.fromMap(result);
+    } on MissingPluginException {
+      return OemSettingsResult.unsupported();
+    }
+  }
 }
 
 String _activityTypeString(ActivityType activityType) {
