@@ -1,4 +1,4 @@
-package com.icapps.background_location_tracker.managed
+package com.icapps.background_location_tracker.delivery
 
 import android.Manifest
 import android.content.BroadcastReceiver
@@ -8,9 +8,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.icapps.background_location_tracker.service.LocationUpdatesService
-import com.icapps.background_location_tracker.utils.ActiveTrackingMode
 import com.icapps.background_location_tracker.utils.Logger
 import com.icapps.background_location_tracker.utils.NotificationUtil
+import com.icapps.background_location_tracker.utils.SharedPrefsUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,7 +37,7 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
 
         bootScope.launch {
             try {
-                handleBoot(appContext, action!!, clockMs())
+                handleBoot(appContext, action!!)
             } catch (e: Exception) {
                 Logger.error(TAG, "Boot recovery failed: ${e.message}")
             } finally {
@@ -51,24 +51,19 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
         private val bootScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         @Volatile
-        internal var clockMs: () -> Long = { System.currentTimeMillis() }
-
-        @Volatile
-        internal var stopCaptureHandler: (Context, String) -> Unit = { ctx, reason ->
-            ManagedTrackingController.stopCaptureOnly(ctx, reason)
+        internal var flpRegistrar: (Context) -> Unit = { ctx ->
+            LocationUpdatesService.registerFlpPendingIntent(ctx)
         }
 
         @Volatile
-        internal var flpRegistrar: (Context, Long) -> Unit = { ctx, intervalMs ->
-            ManagedTrackingController.registerFlpPendingIntent(ctx, intervalMs)
+        internal var watchdogScheduler: (Context) -> Unit = { ctx ->
+            TrackingWatchdogWorker.schedule(ctx)
         }
 
         @Volatile
-        internal var workerScheduler: (Context, String, String, Long) -> Unit =
-            { ctx, punchDate, tz, now ->
-                CutoffWorker.schedule(ctx, punchDate, tz, now)
-                TrackingWatchdogWorker.schedule(ctx)
-            }
+        internal var deliveryEnqueuer: (Context) -> Unit = { ctx ->
+            DeliveryWorker.enqueue(ctx, immediate = false)
+        }
 
         @Volatile
         internal var fgsStarter: (Context) -> Boolean = { ctx ->
@@ -81,15 +76,9 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
         }
 
         internal fun resetTestHooks() {
-            clockMs = { System.currentTimeMillis() }
-            stopCaptureHandler = { ctx, reason -> ManagedTrackingController.stopCaptureOnly(ctx, reason) }
-            flpRegistrar = { ctx, intervalMs ->
-                ManagedTrackingController.registerFlpPendingIntent(ctx, intervalMs)
-            }
-            workerScheduler = { ctx, punchDate, tz, now ->
-                CutoffWorker.schedule(ctx, punchDate, tz, now)
-                TrackingWatchdogWorker.schedule(ctx)
-            }
+            flpRegistrar = { ctx -> LocationUpdatesService.registerFlpPendingIntent(ctx) }
+            watchdogScheduler = { ctx -> TrackingWatchdogWorker.schedule(ctx) }
+            deliveryEnqueuer = { ctx -> DeliveryWorker.enqueue(ctx, immediate = false) }
             fgsStarter = { ctx -> startForegroundIfPermitted(ctx) }
             recoveryNotifier = { ctx, reason ->
                 NotificationUtil.showTrackingRecoveryNotification(ctx, reason)
@@ -101,37 +90,22 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
                 action == Intent.ACTION_MY_PACKAGE_REPLACED
         }
 
-        internal fun handleBoot(
-            context: Context,
-            action: String,
-            nowMs: Long = clockMs()
-        ) {
+        internal fun handleBoot(context: Context, action: String) {
             if (!isAllowedAction(action)) return
-            ManagedTrackingController.ensureHooksRegistered()
+            val store = PendingDeliveryStore.getInstance(context)
 
-            val db = TrackingDatabase.getInstance(context)
-            val session = db.getSession() ?: return
-            if (!session.isActive) return
-
-            val todayYmd = ShiftTimeUtil.currentDateYmd(nowMs, session.timezoneId)
-            val isStale = session.punchDateYmd != todayYmd ||
-                ShiftTimeUtil.isPastHardCutoff(nowMs, session.punchDateYmd, session.timezoneId)
-
-            if (isStale) {
-                Logger.debug(TAG, "Clearing stale boot session from ${session.punchDateYmd}")
-                // Keep LocationSyncWorker draining any unsynced points from prior shift.
-                stopCaptureHandler(context, "BOOT_STALE_SESSION")
-                if (db.countPending() > 0 &&
-                    session.syncCircuitState != TrackingDatabase.CIRCUIT_AUTH_REFRESH_NEEDED
-                ) {
-                    LocationSyncWorker.enqueue(context, immediate = false)
+            if (!SharedPrefsUtil.isTracking(context)) {
+                if (store.count() > 0) {
+                    deliveryEnqueuer(context)
                 }
                 return
             }
 
-            // Active same-day session: re-register FLP PendingIntent, cutoffs, and watchdog.
-            flpRegistrar(context, session.intervalMs)
-            workerScheduler(context, session.punchDateYmd, session.timezoneId, nowMs)
+            flpRegistrar(context)
+            watchdogScheduler(context)
+            if (store.count() > 0) {
+                deliveryEnqueuer(context)
+            }
 
             val started = try {
                 fgsStarter(context)
@@ -160,7 +134,6 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
             if (!hasFine || !hasBg) return false
 
             val intent = Intent(context, LocationUpdatesService::class.java).apply {
-                putExtra(LocationUpdatesService.EXTRA_MODE, ActiveTrackingMode.MANAGED.name)
                 putExtra(LocationUpdatesService.EXTRA_FOREGROUND_START, true)
             }
             ContextCompat.startForegroundService(context, intent)

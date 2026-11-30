@@ -10,37 +10,45 @@ class BackgroundLocationUpdateData {
   /// Longitude
   final double lon;
 
-  /// The radius of uncertainty for the location, measured in meters. Negative value if not available.
+  /// Accuracy of the location (meters)
   final double horizontalAccuracy;
 
   /// Altitude
   final double alt;
 
-  /// The validity of the altitude values, and their estimated uncertainty, measured in meters. Negative value if not available.
+  /// Vertical Accuracy
   final double verticalAccuracy;
 
-  /// Direction in which the device is traveling, measured in degrees and relative to due north. Negative value if not available.
+  /// Course
   final double course;
 
-  /// The accuracy of the course value, measured in degrees. Negative value if not available.
+  /// Course Accuracy
   final double courseAccuracy;
 
-  /// Instantaneous speed of the device, measured in meters per second. Negative value if not available.
+  /// Speed
   final double speed;
 
-  /// The accuracy of the speed value, measured in meters per second. Negative value if not available.
+  /// Speed Accuracy
   final double speedAccuracy;
+
+  /// Fix capture timestamp in epoch milliseconds (0 if unavailable).
+  final int timestampMs;
+
+  /// Whether the OS flagged this fix as mock/simulated.
+  final bool isMock;
 
   const BackgroundLocationUpdateData({
     required this.lat,
     required this.lon,
-    required this.horizontalAccuracy,
-    required this.alt,
-    required this.verticalAccuracy,
-    required this.course,
-    required this.courseAccuracy,
-    required this.speed,
-    required this.speedAccuracy,
+    this.horizontalAccuracy = -1,
+    this.alt = 0,
+    this.verticalAccuracy = -1,
+    this.course = -1,
+    this.courseAccuracy = -1,
+    this.speed = -1,
+    this.speedAccuracy = -1,
+    this.timestampMs = 0,
+    this.isMock = false,
   });
 
   Map<String, dynamic> toMap() {
@@ -54,20 +62,24 @@ class BackgroundLocationUpdateData {
       'courseAccuracy': courseAccuracy,
       'speed': speed,
       'speedAccuracy': speedAccuracy,
+      'timestampMs': timestampMs,
+      'isMock': isMock,
     };
   }
 
   factory BackgroundLocationUpdateData.fromMap(Map<String, dynamic> map) {
     return BackgroundLocationUpdateData(
-      lat: map['lat'].toDouble(),
-      lon: map['lon'].toDouble(),
-      horizontalAccuracy: map['horizontalAccuracy'].toDouble(),
-      alt: map['alt'].toDouble(),
-      verticalAccuracy: map['verticalAccuracy'].toDouble(),
-      course: map['course'].toDouble(),
-      courseAccuracy: map['courseAccuracy'].toDouble(),
-      speed: map['speed'].toDouble(),
-      speedAccuracy: map['speedAccuracy'].toDouble(),
+      lat: (map['lat'] as num).toDouble(),
+      lon: (map['lon'] as num).toDouble(),
+      horizontalAccuracy: (map['horizontalAccuracy'] as num?)?.toDouble() ?? -1,
+      alt: (map['alt'] as num?)?.toDouble() ?? 0,
+      verticalAccuracy: (map['verticalAccuracy'] as num?)?.toDouble() ?? -1,
+      course: (map['course'] as num?)?.toDouble() ?? -1,
+      courseAccuracy: (map['courseAccuracy'] as num?)?.toDouble() ?? -1,
+      speed: (map['speed'] as num?)?.toDouble() ?? -1,
+      speedAccuracy: (map['speedAccuracy'] as num?)?.toDouble() ?? -1,
+      timestampMs: (map['timestampMs'] as num?)?.toInt() ?? 0,
+      isMock: map['isMock'] == true,
     );
   }
 
@@ -89,25 +101,31 @@ class BackgroundLocationUpdateData {
         other.course == course &&
         other.courseAccuracy == courseAccuracy &&
         other.speed == speed &&
-        other.speedAccuracy == speedAccuracy;
+        other.speedAccuracy == speedAccuracy &&
+        other.timestampMs == timestampMs &&
+        other.isMock == isMock;
   }
 
   @override
   int get hashCode {
-    return lat.hashCode ^
-        lon.hashCode ^
-        horizontalAccuracy.hashCode ^
-        alt.hashCode ^
-        verticalAccuracy.hashCode ^
-        course.hashCode ^
-        courseAccuracy.hashCode ^
-        speed.hashCode ^
-        speedAccuracy.hashCode;
+    return Object.hash(
+      lat,
+      lon,
+      horizontalAccuracy,
+      alt,
+      verticalAccuracy,
+      course,
+      courseAccuracy,
+      speed,
+      speedAccuracy,
+      timestampMs,
+      isMock,
+    );
   }
 
   @override
   String toString() {
-    return 'BackgroundLocationUpdateData(lat: $lat, lon: $lon, horizontalAccuracy: $horizontalAccuracy, alt: $alt, verticalAccuracy: $verticalAccuracy, course: $course, courseAccuracy: $courseAccuracy, speed: $speed, speedAccuracy: $speedAccuracy)';
+    return 'BackgroundLocationUpdateData(lat: $lat, lon: $lon, horizontalAccuracy: $horizontalAccuracy, alt: $alt, verticalAccuracy: $verticalAccuracy, course: $course, courseAccuracy: $courseAccuracy, speed: $speed, speedAccuracy: $speedAccuracy, timestampMs: $timestampMs, isMock: $isMock)';
   }
 
   BackgroundLocationUpdateData copyWith({
@@ -120,6 +138,8 @@ class BackgroundLocationUpdateData {
     double? courseAccuracy,
     double? speed,
     double? speedAccuracy,
+    int? timestampMs,
+    bool? isMock,
   }) {
     return BackgroundLocationUpdateData(
       lat: lat ?? this.lat,
@@ -131,6 +151,8 @@ class BackgroundLocationUpdateData {
       courseAccuracy: courseAccuracy ?? this.courseAccuracy,
       speed: speed ?? this.speed,
       speedAccuracy: speedAccuracy ?? this.speedAccuracy,
+      timestampMs: timestampMs ?? this.timestampMs,
+      isMock: isMock ?? this.isMock,
     );
   }
 }

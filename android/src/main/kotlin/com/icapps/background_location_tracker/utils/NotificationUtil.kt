@@ -40,6 +40,8 @@ internal object NotificationUtil {
             ).apply {
                 enableVibration(false)
                 setSound(null, null)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             val recoveryChannel = NotificationChannel(
                 RECOVERY_CHANNEL_ID,
@@ -107,6 +109,8 @@ internal object NotificationUtil {
             .setContentText(body)
             .setAutoCancel(false)
             .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSmallIcon(resolveSmallIcon(context))
             .setTicker(body)
@@ -146,38 +150,6 @@ internal object NotificationUtil {
         ServiceCompat.startForeground(service, NOTIFICATION_ID, notification, serviceType)
     }
 
-    /**
-     * Posts an authentication-recovery notification at most once per [shiftDateYmd].
-     * Returns true if posted, false if already posted for the same shift date.
-     */
-    fun showAuthRecoveryNotification(context: Context, shiftDateYmd: String): Boolean {
-        val lastNotified = SharedPrefsUtil.getAuthRecoveryNotifiedDate(context)
-        if (lastNotified == shiftDateYmd) {
-            return false
-        }
-        createNotificationChannels(context)
-        val clickPendingIntent = buildLaunchPendingIntent(context, 2)
-        val title = runCatching { context.getAppName() }.getOrDefault(DEFAULT_CHANNEL_NAME)
-        val body = "Session expired. Tap to reopen and resume location sync."
-        val builder = NotificationCompat.Builder(context, RECOVERY_CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setSmallIcon(resolveSmallIcon(context))
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-        if (clickPendingIntent != null) {
-            builder.setContentIntent(clickPendingIntent)
-        }
-        context.notificationManager().notify(AUTH_RECOVERY_NOTIFICATION_ID, builder.build())
-        SharedPrefsUtil.saveAuthRecoveryNotifiedDate(context, shiftDateYmd)
-        return true
-    }
-
-    fun clearAuthRecoveryNotification(context: Context) {
-        context.notificationManager().cancel(AUTH_RECOVERY_NOTIFICATION_ID)
-        SharedPrefsUtil.saveAuthRecoveryNotifiedDate(context, null)
-    }
-
     fun showTrackingRecoveryNotification(context: Context, reason: String) {
         createNotificationChannels(context)
         val clickPendingIntent = buildLaunchPendingIntent(context, 3)
@@ -199,10 +171,14 @@ internal object NotificationUtil {
         context.notificationManager().cancel(NOTIFICATION_ID)
     }
 
+    fun isTrackingNotificationActive(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return runCatching {
+            context.notificationManager().activeNotifications.any { it.id == NOTIFICATION_ID }
+        }.getOrDefault(true)
+    }
+
     fun cancelRecoveryNotifications(context: Context) {
-        val manager = context.notificationManager()
-        manager.cancel(AUTH_RECOVERY_NOTIFICATION_ID)
-        manager.cancel(TRACKING_RECOVERY_NOTIFICATION_ID)
-        SharedPrefsUtil.saveAuthRecoveryNotifiedDate(context, null)
+        context.notificationManager().cancel(TRACKING_RECOVERY_NOTIFICATION_ID)
     }
 }

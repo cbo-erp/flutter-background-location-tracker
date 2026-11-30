@@ -3,12 +3,11 @@ import 'package:flutter/foundation.dart';
 @immutable
 class TrackingStatus {
   final bool isActive;
-  final bool fgsRunning;
-  final int pendingCount;
+  final bool serviceRunning;
+  final int pendingDeliveryCount;
   final int quarantinedCount;
   final int lastCapturedMs;
-  final int lastSyncedMs;
-  final String syncCircuitState;
+  final int lastDeliveredMs;
   final String? lastError;
   final bool hasFineLocation;
   final bool hasBackgroundLocation;
@@ -19,12 +18,11 @@ class TrackingStatus {
 
   const TrackingStatus({
     required this.isActive,
-    required this.fgsRunning,
-    required this.pendingCount,
+    required this.serviceRunning,
+    required this.pendingDeliveryCount,
     required this.quarantinedCount,
     required this.lastCapturedMs,
-    required this.lastSyncedMs,
-    required this.syncCircuitState,
+    required this.lastDeliveredMs,
     required this.hasFineLocation,
     required this.hasBackgroundLocation,
     required this.hasNotifications,
@@ -37,12 +35,11 @@ class TrackingStatus {
   factory TrackingStatus.inactive({String oemManufacturer = 'unknown'}) =>
       TrackingStatus(
         isActive: false,
-        fgsRunning: false,
-        pendingCount: 0,
+        serviceRunning: false,
+        pendingDeliveryCount: 0,
         quarantinedCount: 0,
         lastCapturedMs: 0,
-        lastSyncedMs: 0,
-        syncCircuitState: 'CLOSED',
+        lastDeliveredMs: 0,
         hasFineLocation: false,
         hasBackgroundLocation: false,
         hasNotifications: false,
@@ -53,12 +50,12 @@ class TrackingStatus {
 
   factory TrackingStatus.fromMap(Map<Object?, Object?> map) => TrackingStatus(
         isActive: map['is_active'] == true,
-        fgsRunning: map['fgs_running'] == true,
-        pendingCount: (map['pending_count'] as num?)?.toInt() ?? 0,
+        serviceRunning: map['service_running'] == true,
+        pendingDeliveryCount:
+            (map['pending_delivery_count'] as num?)?.toInt() ?? 0,
         quarantinedCount: (map['quarantined_count'] as num?)?.toInt() ?? 0,
         lastCapturedMs: (map['last_captured_ms'] as num?)?.toInt() ?? 0,
-        lastSyncedMs: (map['last_synced_ms'] as num?)?.toInt() ?? 0,
-        syncCircuitState: map['sync_circuit_state'] as String? ?? 'CLOSED',
+        lastDeliveredMs: (map['last_delivered_ms'] as num?)?.toInt() ?? 0,
         lastError: map['last_error'] as String?,
         hasFineLocation: map['has_fine_location'] == true,
         hasBackgroundLocation: map['has_background_location'] == true,
@@ -70,12 +67,11 @@ class TrackingStatus {
 
   Map<String, dynamic> toMap() => <String, dynamic>{
         'is_active': isActive,
-        'fgs_running': fgsRunning,
-        'pending_count': pendingCount,
+        'service_running': serviceRunning,
+        'pending_delivery_count': pendingDeliveryCount,
         'quarantined_count': quarantinedCount,
         'last_captured_ms': lastCapturedMs,
-        'last_synced_ms': lastSyncedMs,
-        'sync_circuit_state': syncCircuitState,
+        'last_delivered_ms': lastDeliveredMs,
         'last_error': lastError,
         'has_fine_location': hasFineLocation,
         'has_background_location': hasBackgroundLocation,
@@ -90,12 +86,11 @@ class TrackingStatus {
     if (identical(this, other)) return true;
     return other is TrackingStatus &&
         other.isActive == isActive &&
-        other.fgsRunning == fgsRunning &&
-        other.pendingCount == pendingCount &&
+        other.serviceRunning == serviceRunning &&
+        other.pendingDeliveryCount == pendingDeliveryCount &&
         other.quarantinedCount == quarantinedCount &&
         other.lastCapturedMs == lastCapturedMs &&
-        other.lastSyncedMs == lastSyncedMs &&
-        other.syncCircuitState == syncCircuitState &&
+        other.lastDeliveredMs == lastDeliveredMs &&
         other.lastError == lastError &&
         other.hasFineLocation == hasFineLocation &&
         other.hasBackgroundLocation == hasBackgroundLocation &&
@@ -108,12 +103,11 @@ class TrackingStatus {
   @override
   int get hashCode => Object.hash(
         isActive,
-        fgsRunning,
-        pendingCount,
+        serviceRunning,
+        pendingDeliveryCount,
         quarantinedCount,
         lastCapturedMs,
-        lastSyncedMs,
-        syncCircuitState,
+        lastDeliveredMs,
         lastError,
         hasFineLocation,
         hasBackgroundLocation,

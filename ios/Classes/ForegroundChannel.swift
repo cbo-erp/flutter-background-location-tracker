@@ -1,24 +1,15 @@
-//
-//  ForegroundChannel.swift
-//  background_location_tracker
-//
-//  Created by Dimmy Maenhout on 17/12/2020.
-//
-
 import Foundation
 import CoreLocation
 import Flutter
+import UserNotifications
 
 fileprivate enum ForegroundMethods: String {
     case initialize = "initialize"
     case isTracking = "isTracking"
     case startTracking = "startTracking"
     case stopTracking = "stopTracking"
+    case flushPendingUpdates = "flushPendingUpdates"
     case checkAutoStart = "checkAutoStart"
-    case startManagedTracking = "startManagedTracking"
-    case stopManagedTracking = "stopManagedTracking"
-    case flushPendingLocations = "flushPendingLocations"
-    case syncAuthCredentials = "syncAuthCredentials"
     case getTrackingStatus = "getTrackingStatus"
     case getCurrentLocation = "getCurrentLocation"
     case openOemBatterySettings = "openOemBatterySettings"
@@ -121,27 +112,23 @@ private final class OneShotLocationRequest: NSObject, CLLocationManagerDelegate 
     }
 }
 
-public class ForegroundChannel : NSObject {
-    
-    private var isTracking = false
+public class ForegroundChannel: NSObject {
+
+    private var isTracking = SharedPrefsUtil.isTracking()
     private static let FOREGROUND_CHANNEL_NAME = "com.icapps.background_location_tracker/foreground_channel"
-    
+
     private let locationManager = LocationManager.shared()
     private var activeOneShotRequests: [UUID: OneShotLocationRequest] = [:]
-    
-    private let userDefaults = UserDefaults.standard
-    
-    // This method is kept for backwards compatibility but marked as deprecated
+
     @available(*, deprecated, message: "Use createMethodChannel(binaryMessenger:) instead")
     public static func getMethodChannel(with registrar: FlutterPluginRegistrar) -> FlutterMethodChannel {
         return createMethodChannel(binaryMessenger: registrar.messenger())
     }
-    
-    // New method that works with FlutterBinaryMessenger directly
+
     public static func createMethodChannel(binaryMessenger: FlutterBinaryMessenger) -> FlutterMethodChannel {
         return FlutterMethodChannel(name: FOREGROUND_CHANNEL_NAME, binaryMessenger: binaryMessenger)
     }
-    
+
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
         case ForegroundMethods.initialize.rawValue:
@@ -149,28 +136,21 @@ public class ForegroundChannel : NSObject {
         case ForegroundMethods.isTracking.rawValue:
             isTracking(result)
         case ForegroundMethods.startTracking.rawValue:
-            startTracking(result)
+            startTracking(call: call, result: result)
         case ForegroundMethods.stopTracking.rawValue:
-            stopTracking(result)
+            stopTracking(call: call, result: result)
+        case ForegroundMethods.flushPendingUpdates.rawValue:
+            let pendingCount = PendingDeliveryStore.shared.count()
+            if pendingCount > 0 {
+                SwiftBackgroundLocationTrackerPlugin.triggerDrain()
+            }
+            result(pendingCount)
         case ForegroundMethods.getCurrentLocation.rawValue:
             getCurrentLocation(call: call, result: result)
         case ForegroundMethods.checkAutoStart.rawValue:
             result(false)
-        case ForegroundMethods.startManagedTracking.rawValue:
-            result(false)
-        case ForegroundMethods.stopManagedTracking.rawValue,
-             ForegroundMethods.flushPendingLocations.rawValue:
-            result([
-                "success": true,
-                "synced_count": 0,
-                "pending_remaining": 0,
-                "sync_circuit_state": "CLOSED",
-                "error": NSNull()
-            ])
-        case ForegroundMethods.syncAuthCredentials.rawValue:
-            result(false)
         case ForegroundMethods.getTrackingStatus.rawValue:
-            result(buildIosDefaultTrackingStatus())
+            getTrackingStatus(result: result)
         case ForegroundMethods.openOemBatterySettings.rawValue:
             result([
                 "opened": false,
@@ -183,8 +163,6 @@ public class ForegroundChannel : NSObject {
             result(FlutterMethodNotImplemented)
         }
     }
-    
-    // MARK: - private methods
 
     private func getCurrentLocation(call: FlutterMethodCall, result: @escaping FlutterResult) {
         let map = call.arguments as? [String: Any]
@@ -205,7 +183,7 @@ public class ForegroundChannel : NSObject {
         }
     }
 
-    private func buildIosDefaultTrackingStatus() -> [String: Any] {
+    private func getTrackingStatus(result: @escaping FlutterResult) {
         let authStatus: CLAuthorizationStatus
         if #available(iOS 14.0, *) {
             authStatus = locationManager.authorizationStatus
@@ -214,41 +192,63 @@ public class ForegroundChannel : NSObject {
         }
         let hasFine = authStatus == .authorizedAlways || authStatus == .authorizedWhenInUse
         let hasBg = authStatus == .authorizedAlways
+
+        if #available(iOS 10.0, *) {
+            UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+                guard let self = self else { return }
+                let hasNotifications = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+                DispatchQueue.main.async {
+                    result(self.buildIosTrackingStatus(hasFine: hasFine, hasBg: hasBg, hasNotifications: hasNotifications))
+                }
+            }
+        } else {
+            result(buildIosTrackingStatus(hasFine: hasFine, hasBg: hasBg, hasNotifications: false))
+        }
+    }
+
+    private func buildIosTrackingStatus(hasFine: Bool, hasBg: Bool, hasNotifications: Bool) -> [String: Any] {
         return [
             "is_active": isTracking,
-            "fgs_running": false,
-            "pending_count": 0,
-            "quarantined_count": 0,
-            "last_captured_ms": 0,
-            "last_synced_ms": 0,
-            "sync_circuit_state": "CLOSED",
+            "service_running": isTracking,
+            "pending_delivery_count": PendingDeliveryStore.shared.count(),
+            "quarantined_count": PendingDeliveryStore.shared.countQuarantined(),
+            "last_captured_ms": PendingDeliveryStore.shared.lastCapturedMs(),
+            "last_delivered_ms": PendingDeliveryStore.shared.lastDeliveredMs(),
             "last_error": NSNull(),
             "has_fine_location": hasFine,
             "has_background_location": hasBg,
-            "has_notifications": false,
+            "has_notifications": hasNotifications,
             "ignoring_battery_opt": true,
             "oem_manufacturer": "apple",
             "oem_needs_manual_setup": false
         ]
     }
-    
-    private func initialize(call: FlutterMethodCall, result: @escaping FlutterResult ) {
+
+    private func initialize(call: FlutterMethodCall, result: @escaping FlutterResult) {
         let callBackHandleKey = "callback_handle"
         let loggingEnabledKey = "logging_enabled"
         let activityTypeKey = "ios_activity_type"
         let distanceFilterKey = "ios_distance_filter"
         let restartAfterKillKey = "ios_restart_after_kill"
+        let trackingIntervalKey = "ios_tracking_interval_ms"
+        let maxAccuracyKey = "ios_max_accuracy_meters"
         let map = call.arguments as? [String: Any]
         guard let callbackDispatcherHandle = map?[callBackHandleKey] else {
             result(false)
             return
         }
-        
-        
+
         let loggingEnabled: Bool = map?[loggingEnabledKey] as? Bool ?? false
         SharedPrefsUtil.saveLoggingEnabled(loggingEnabled)
         SharedPrefsUtil.saveRestartAfterKillEnabled(map?[restartAfterKillKey] as? Bool ?? false)
-        
+
+        if let intervalMs = (map?[trackingIntervalKey] as? NSNumber)?.int64Value, intervalMs > 0 {
+            SharedPrefsUtil.saveTrackingIntervalMs(intervalMs)
+        }
+        if let maxAccuracy = (map?[maxAccuracyKey] as? NSNumber)?.doubleValue, maxAccuracy > 0 {
+            SharedPrefsUtil.saveMaxAccuracyMeters(maxAccuracy)
+        }
+
         let activityType: CLActivityType
         switch (map?[activityTypeKey] as? String ?? "AUTOMOTIVE") {
         case "OTHER":
@@ -268,31 +268,58 @@ public class ForegroundChannel : NSObject {
         default:
             activityType = .automotiveNavigation
         }
-        
+
         SharedPrefsUtil.saveActivityType(activityType)
         SharedPrefsUtil.saveDistanceFilter(map?[distanceFilterKey] as? Double ?? kCLDistanceFilterNone)
-        
         SharedPrefsUtil.saveCallBackDispatcherHandleKey(callBackHandle: callbackDispatcherHandle as? Int64)
         SharedPrefsUtil.saveIsTracking(isTracking)
         result(true)
     }
-    
-    private func startTracking(_ result: @escaping FlutterResult) {
+
+    private func startTracking(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        let map = call.arguments as? [String: Any]
+        if let maxAccuracy = (map?["ios_max_accuracy_meters"] as? NSNumber)?.doubleValue, maxAccuracy > 0 {
+            SharedPrefsUtil.saveMaxAccuracyMeters(maxAccuracy)
+        }
+
+        locationManager.desiredAccuracy = kCLLocationAccuracyBest
+        locationManager.pausesLocationUpdatesAutomatically = false
+        if #available(iOS 9.0, *) {
+            locationManager.allowsBackgroundLocationUpdates = true
+        }
+        if #available(iOS 11.0, *) {
+            locationManager.showsBackgroundLocationIndicator = true
+        }
+
         locationManager.startUpdatingLocation()
+        if CLLocationManager.significantLocationChangeMonitoringAvailable() {
+            locationManager.startMonitoringSignificantLocationChanges()
+        }
         isTracking = true
         SharedPrefsUtil.saveIsTracking(isTracking)
+        SwiftBackgroundLocationTrackerPlugin.postTrackingNotification()
         result(true)
     }
-    
-    private func stopTracking(_ result: @escaping FlutterResult) {
+
+    private func stopTracking(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        let map = call.arguments as? [String: Any]
+        let clearPending = map?["clear_pending"] as? Bool ?? false
+
         locationManager.stopUpdatingLocation()
+        if CLLocationManager.significantLocationChangeMonitoringAvailable() {
+            locationManager.stopMonitoringSignificantLocationChanges()
+        }
         isTracking = false
         SharedPrefsUtil.saveIsTracking(isTracking)
+        SwiftBackgroundLocationTrackerPlugin.cancelTrackingNotification()
+        if clearPending {
+            PendingDeliveryStore.shared.clearAll()
+        }
         result(true)
     }
-    
+
     private func isTracking(_ result: @escaping FlutterResult) {
-        SharedPrefsUtil.saveIsTracking(isTracking)
+        isTracking = SharedPrefsUtil.isTracking()
         return result(isTracking)
     }
 }

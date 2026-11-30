@@ -1,18 +1,19 @@
 package com.icapps.background_location_tracker
 
+import android.Manifest
 import android.content.Context
-import android.location.Location
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleObserver
+import com.icapps.background_location_tracker.delivery.DeliveryWorker
+import com.icapps.background_location_tracker.delivery.OneShotLocationProvider
+import com.icapps.background_location_tracker.delivery.PendingDeliveryStore
+import com.icapps.background_location_tracker.delivery.TrackingWatchdogWorker
 import com.icapps.background_location_tracker.ext.checkRequiredFields
 import com.icapps.background_location_tracker.flutter.FlutterBackgroundManager
-import com.icapps.background_location_tracker.managed.ManagedStartConfig
-import com.icapps.background_location_tracker.managed.ManagedTrackingController
-import com.icapps.background_location_tracker.managed.OneShotLocationProvider
-import com.icapps.background_location_tracker.managed.ShiftTimeUtil
-import com.icapps.background_location_tracker.managed.TrackingDatabase
-import com.icapps.background_location_tracker.service.LocationUpdateListener
 import com.icapps.background_location_tracker.service.LocationUpdatesService
-import com.icapps.background_location_tracker.utils.ActiveTrackingMode
 import com.icapps.background_location_tracker.utils.Logger
 import com.icapps.background_location_tracker.utils.NotificationUtil
 import com.icapps.background_location_tracker.utils.OemPowerHelper
@@ -27,26 +28,18 @@ import kotlinx.coroutines.withContext
 
 internal class MethodCallHelper(private val ctx: Context) :
     MethodChannel.MethodCallHandler,
-    LifecycleObserver,
-    LocationUpdateListener {
+    LifecycleObserver {
 
     private val appContext: Context = ctx.applicationContext
     internal val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    init {
-        ManagedTrackingController.ensureHooksRegistered()
-    }
 
     fun handle(call: MethodCall, result: MethodChannel.Result) = when (call.method) {
         "initialize" -> initialize(appContext, call, result)
         "isTracking" -> isTracking(appContext, result)
         "startTracking" -> startTracking(appContext, call, result)
-        "stopTracking" -> stopTracking(appContext, result)
+        "stopTracking" -> stopTracking(appContext, call, result)
+        "flushPendingUpdates" -> flushPendingUpdates(appContext, result)
         "checkAutoStart" -> result.success(OemPowerHelper.openBatterySettings(appContext).opened)
-        "startManagedTracking" -> startManagedTracking(appContext, call, result)
-        "stopManagedTracking" -> stopManagedTracking(appContext, call, result)
-        "flushPendingLocations" -> flushPendingLocations(appContext, call, result)
-        "syncAuthCredentials" -> syncAuthCredentials(appContext, call, result)
         "getTrackingStatus" -> getTrackingStatus(appContext, result)
         "getCurrentLocation" -> getCurrentLocation(appContext, call, result)
         "openOemBatterySettings" -> openOemBatterySettings(appContext, call, result)
@@ -65,6 +58,7 @@ internal class MethodCallHelper(private val ctx: Context) :
         val enableCancelTrackingActionKey = "android_config_enable_cancel_tracking_action"
         val cancelTrackingActionTextKey = "android_config_cancel_tracking_action_text"
         val distanceFilterKey = "android_distance_filter"
+        val maxAccuracyKey = "android_max_accuracy_meters"
         val keys = listOf(
             callbackHandleKey,
             loggingEnabledKey,
@@ -86,10 +80,14 @@ internal class MethodCallHelper(private val ctx: Context) :
         val cancelTrackingActionText = call.argument<String>(cancelTrackingActionTextKey)!!
         val enableCancelTrackingAction = call.argument<Boolean>(enableCancelTrackingActionKey)!!
         val trackingInterval = getLongArgumentByKey(call, trackingIntervalKey)!!
-        val distanceFilter = (call.argument<Double>(distanceFilterKey) ?: 0.0).toFloat()
+        val distanceFilter = (call.argument<Number>(distanceFilterKey)?.toFloat()) ?: 0.0f
+        val maxAccuracy = (call.argument<Number>(maxAccuracyKey)?.toFloat())
+            ?: SharedPrefsUtil.DEFAULT_MAX_ACCURACY_METERS
+
         SharedPrefsUtil.saveLoggingEnabled(ctx, loggingEnabled)
         SharedPrefsUtil.saveTrackingInterval(ctx, trackingInterval)
         SharedPrefsUtil.saveDistanceFilter(ctx, distanceFilter)
+        SharedPrefsUtil.saveMaxAccuracyMeters(ctx, maxAccuracy)
         Logger.enabled = loggingEnabled
         NotificationUtil.createNotificationChannels(ctx, channelName)
         SharedPrefsUtil.saveCallbackDispatcherHandleKey(ctx, callbackHandle)
@@ -113,29 +111,17 @@ internal class MethodCallHelper(private val ctx: Context) :
     }
 
     private fun isTracking(ctx: Context, result: MethodChannel.Result) {
-        ioScope.launch {
-            val managedActive = TrackingDatabase.getInstance(ctx).getSession()?.isActive == true
-            val active = SharedPrefsUtil.isTracking(ctx) || managedActive
-            withContext(Dispatchers.Main) {
-                result.success(active)
-            }
-        }
+        result.success(SharedPrefsUtil.isTracking(ctx))
     }
 
     private fun startTracking(ctx: Context, call: MethodCall, result: MethodChannel.Result) {
-        val notificationBodyKey = "android_config_notification_body"
-        val notificationIconKey = "android_config_notification_icon"
-        val enableNotificationLocationUpdatesKey =
-            "android_config_enable_notification_location_updates"
-        val enableCancelTrackingActionKey = "android_config_enable_cancel_tracking_action"
-        val cancelTrackingActionTextKey = "android_config_cancel_tracking_action_text"
-
-        val notificationBody = call.argument<String>(notificationBodyKey)
-        val notificationIcon = call.argument<String>(notificationIconKey)
+        val notificationBody = call.argument<String>("android_config_notification_body")
+        val notificationIcon = call.argument<String>("android_config_notification_icon")
         val enableNotificationLocationUpdates =
-            call.argument<Boolean>(enableNotificationLocationUpdatesKey)
-        val cancelTrackingActionText = call.argument<String>(cancelTrackingActionTextKey)
-        val enableCancelTrackingAction = call.argument<Boolean>(enableCancelTrackingActionKey)
+            call.argument<Boolean>("android_config_enable_notification_location_updates")
+        val cancelTrackingActionText = call.argument<String>("android_config_cancel_tracking_action_text")
+        val enableCancelTrackingAction =
+            call.argument<Boolean>("android_config_enable_cancel_tracking_action")
         if (notificationBody != null || notificationIcon != null || cancelTrackingActionText != null
             || enableNotificationLocationUpdates != null || enableCancelTrackingAction != null
         ) {
@@ -149,183 +135,87 @@ internal class MethodCallHelper(private val ctx: Context) :
                 enableCancelTrackingAction ?: SharedPrefsUtil.isCancelTrackingActionEnabled(ctx)
             )
         }
+
+        val maxAccuracy = call.argument<Number>("android_max_accuracy_meters")?.toFloat()
+        if (maxAccuracy != null && maxAccuracy > 0f) {
+            SharedPrefsUtil.saveMaxAccuracyMeters(ctx, maxAccuracy)
+        }
+
         ioScope.launch {
-            if (SharedPrefsUtil.getActiveMode(ctx) == ActiveTrackingMode.MANAGED) {
-                ManagedTrackingController.stopCaptureOnly(ctx, "SWITCHED_TO_LEGACY")
+            val started = LocationUpdatesService.startService(ctx)
+            if (started) {
+                TrackingWatchdogWorker.schedule(ctx)
             }
-            val started = LocationUpdatesService.startService(ctx, ActiveTrackingMode.LEGACY)
             withContext(Dispatchers.Main) {
                 result.success(started)
             }
         }
     }
 
-    private fun stopTracking(ctx: Context, result: MethodChannel.Result) {
-        LocationUpdatesService.stopService(ctx)
-        FlutterBackgroundManager.cleanup()
-        result.success(true)
-    }
-
-    private fun startManagedTracking(ctx: Context, call: MethodCall, result: MethodChannel.Result) {
-        val baseUrl = call.argument<String>("base_url")?.trim()
-        val endpointPath = call.argument<String>("endpoint_path") ?: ""
-        val accessToken = call.argument<String>("access_token") ?: ""
-        val empId = call.argument<String>("emp_id")?.trim()
-        val routePlanId = call.argument<String>("route_plan_id")?.trim()
-        val attendanceId = call.argument<String>("attendance_id")?.trim()
-        val punchDateYmd = call.argument<String>("punch_date_ymd")?.trim()
-
-        if (baseUrl.isNullOrEmpty() || empId.isNullOrEmpty() || routePlanId.isNullOrEmpty() ||
-            attendanceId.isNullOrEmpty() || punchDateYmd.isNullOrEmpty()
-        ) {
-            result.error(
-                "INVALID_ARGUMENTS",
-                "base_url, emp_id, route_plan_id, attendance_id, and punch_date_ymd are required",
-                null
-            )
-            return
-        }
-
-        val timezoneId = call.argument<String>("timezone_id")?.trim()
-            ?.takeIf { it.isNotEmpty() } ?: ShiftTimeUtil.DEFAULT_TIMEZONE_ID
-        val intervalMinutes = (call.argument<Number>("interval_minutes")?.toInt()) ?: 5
-        val rawHeaders = call.argument<Map<*, *>>("headers")
-        val headers = linkedMapOf<String, String>()
-        rawHeaders?.forEach { (k, v) ->
-            if (k != null && v != null) headers[k.toString()] = v.toString()
-        }
-        val config = ManagedStartConfig(
-            baseUrl = baseUrl,
-            endpointPath = endpointPath,
-            accessToken = accessToken,
-            empId = empId,
-            routePlanId = routePlanId,
-            attendanceId = attendanceId,
-            punchDateYmd = punchDateYmd,
-            timezoneId = timezoneId,
-            intervalMinutes = intervalMinutes,
-            headers = headers,
-            channelName = call.argument<String>("channel_name") ?: "Background Tracking",
-            notificationTitle = call.argument<String>("notification_title") ?: "Location Tracking Active",
-            notificationBody = call.argument<String>("notification_body")
-                ?: "Tracking your route in the background.",
-            notificationIcon = call.argument<String>("notification_icon")
-        )
-
+    private fun stopTracking(ctx: Context, call: MethodCall, result: MethodChannel.Result) {
+        val clearPending = call.argument<Boolean>("clear_pending") ?: false
         ioScope.launch {
-            try {
-                val started = ManagedTrackingController.startManagedTracking(ctx, config)
-                withContext(Dispatchers.Main) {
-                    result.success(started)
-                }
-            } catch (e: SecurityException) {
-                withContext(Dispatchers.Main) {
-                    result.error("LOCATION_PERMISSION_DENIED", e.message, null)
-                }
-            } catch (e: IllegalArgumentException) {
-                withContext(Dispatchers.Main) {
-                    result.error("INVALID_ARGUMENTS", e.message, null)
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    result.error("START_MANAGED_FAILED", e.message, null)
-                }
+            LocationUpdatesService.stopService(ctx, clearPending = clearPending)
+            withContext(Dispatchers.Main) {
+                FlutterBackgroundManager.forceCleanup()
+                result.success(true)
             }
         }
     }
 
-    private fun stopManagedTracking(ctx: Context, call: MethodCall, result: MethodChannel.Result) {
-        val reason = call.argument<String>("reason")?.trim()
-        if (reason.isNullOrEmpty()) {
-            result.error("INVALID_ARGUMENTS", "reason is required", null)
-            return
-        }
-        val flushFirst = call.argument<Boolean>("flush_first") ?: false
-        val flushTimeoutMs = (call.argument<Number>("flush_timeout_ms")?.toLong()) ?: 5_000L
-
+    private fun flushPendingUpdates(ctx: Context, result: MethodChannel.Result) {
         ioScope.launch {
-            try {
-                val outcome = ManagedTrackingController.stopManagedTracking(
-                    ctx,
-                    reason = reason,
-                    flushFirst = flushFirst,
-                    flushTimeoutMs = flushTimeoutMs
-                )
-                withContext(Dispatchers.Main) {
-                    result.success(outcome.toMap())
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    result.error("STOP_MANAGED_FAILED", e.message, null)
-                }
+            val count = PendingDeliveryStore.getInstance(ctx).count()
+            if (count > 0) {
+                DeliveryWorker.enqueue(ctx, immediate = true, replaceExisting = true)
             }
-        }
-    }
-
-    private fun flushPendingLocations(ctx: Context, call: MethodCall, result: MethodChannel.Result) {
-        val timeoutMs = (call.argument<Number>("timeout_ms")?.toLong()) ?: 5_000L
-        ioScope.launch {
-            try {
-                val outcome = ManagedTrackingController.flushPendingLocations(ctx, timeoutMs)
-                withContext(Dispatchers.Main) {
-                    result.success(outcome.toMap())
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    result.error("FLUSH_FAILED", e.message, null)
-                }
-            }
-        }
-    }
-
-    private fun syncAuthCredentials(ctx: Context, call: MethodCall, result: MethodChannel.Result) {
-        val accessToken = call.argument<String>("access_token")
-        if (accessToken == null) {
-            result.error("INVALID_ARGUMENTS", "access_token is required", null)
-            return
-        }
-        val baseUrl = call.argument<String>("base_url")
-        val endpointPath = call.argument<String>("endpoint_path")
-        val empId = call.argument<String>("emp_id")
-        val rawHeaders = call.argument<Map<*, *>>("headers")
-        val headers = if (rawHeaders != null) {
-            linkedMapOf<String, String>().also { out ->
-                rawHeaders.forEach { (k, v) ->
-                    if (k != null && v != null) out[k.toString()] = v.toString()
-                }
-            }
-        } else {
-            null
-        }
-
-        ioScope.launch {
-            try {
-                val changed = ManagedTrackingController.syncAuthCredentials(
-                    ctx,
-                    accessToken = accessToken,
-                    baseUrl = baseUrl,
-                    endpointPath = endpointPath,
-                    empId = empId,
-                    headers = headers
-                )
-                withContext(Dispatchers.Main) {
-                    result.success(changed)
-                }
-            } catch (e: IllegalArgumentException) {
-                withContext(Dispatchers.Main) {
-                    result.error("INVALID_ARGUMENTS", e.message, null)
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    result.error("SYNC_AUTH_FAILED", e.message, null)
-                }
+            withContext(Dispatchers.Main) {
+                result.success(count)
             }
         }
     }
 
     private fun getTrackingStatus(ctx: Context, result: MethodChannel.Result) {
         ioScope.launch {
-            val status = ManagedTrackingController.getTrackingStatus(ctx)
+            val store = PendingDeliveryStore.getInstance(ctx)
+            val hasFine = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasBg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContextCompat.checkSelfPermission(
+                    ctx,
+                    Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            val hasNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    ctx,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+            }
+            val ignoringBattery = OemPowerHelper.isIgnoringBatteryOptimizations(ctx)
+            val manufacturer = OemPowerHelper.normalizedOemKey()
+            val oemNeedsManual = OemPowerHelper.oemNeedsManualSetup(ctx, ignoringBattery)
+
+            val status = mapOf(
+                "is_active" to SharedPrefsUtil.isTracking(ctx),
+                "service_running" to LocationUpdatesService.isRunning.get(),
+                "pending_delivery_count" to store.count(),
+                "quarantined_count" to store.countQuarantined(),
+                "last_captured_ms" to store.lastCapturedMs(),
+                "last_delivered_ms" to store.lastDeliveredMs(),
+                "has_fine_location" to hasFine,
+                "has_background_location" to hasBg,
+                "has_notifications" to hasNotifications,
+                "ignoring_battery_opt" to ignoringBattery,
+                "oem_manufacturer" to manufacturer,
+                "oem_needs_manual_setup" to oemNeedsManual
+            )
             withContext(Dispatchers.Main) {
                 result.success(status)
             }
@@ -366,9 +256,6 @@ internal class MethodCallHelper(private val ctx: Context) :
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         handle(call, result)
     }
-
-    override fun onLocationUpdate(location: Location) =
-        FlutterBackgroundManager.sendLocation(appContext, location)
 
     companion object {
         @Volatile

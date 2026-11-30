@@ -9,8 +9,9 @@ void main() {
     expect(config.notificationIcon, null);
     expect(config.enableNotificationLocationUpdates, false);
     expect(config.cancelTrackingActionText, 'Stop Tracking');
-    expect(config.enableCancelTrackingAction, true);
+    expect(config.enableCancelTrackingAction, false);
     expect(config.trackingInterval, const Duration(seconds: 10));
     expect(config.distanceFilterMeters, null);
+    expect(config.maxAccuracyMeters, null);
   });
 }

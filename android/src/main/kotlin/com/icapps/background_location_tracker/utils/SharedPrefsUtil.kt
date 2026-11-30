@@ -1,12 +1,7 @@
 package com.icapps.background_location_tracker.utils
 
 import android.content.Context
-
-internal enum class ActiveTrackingMode {
-    NONE,
-    LEGACY,
-    MANAGED
-}
+import java.util.concurrent.atomic.AtomicLong
 
 internal object SharedPrefsUtil {
     private const val SHARED_PREFS_FILE_NAME = "background_location_tracker"
@@ -14,11 +9,12 @@ internal object SharedPrefsUtil {
     private const val KEY_CALBACK_HANDLER =
         "background.location.tracker.manager.CALLBACK_DISPATCHER_HANDLE_KEY"
     private const val KEY_IS_TRACKING = "background.location.tracker.manager.IS_TRACKING"
-    private const val KEY_ACTIVE_MODE = "background.location.tracker.manager.ACTIVE_MODE"
     private const val KEY_LOGGING_ENABED = "background.location.tracker.manager.LOGGIN_ENABLED"
     private const val KEY_TRACKING_INTERVAL =
         "background.location.tracker.manager.TRACKING_INTERVAL"
     private const val KEY_DISTANCE_FILTER = "background.location.tracker.manager.DISTANCE_FILTER"
+    private const val KEY_MAX_ACCURACY_METERS =
+        "background.location.tracker.manager.MAX_ACCURACY_METERS"
 
     private const val KEY_NOTIFICATION_TITLE =
         "background.location.tracker.manager.NOTIFICATION_TITLE"
@@ -35,10 +31,14 @@ internal object SharedPrefsUtil {
 
     private const val PREF_KEY_APP_AUTO_START =
         "background.location.tracker.manager.PREF_KEY_APP_AUTO_START"
-    private const val KEY_AUTH_RECOVERY_NOTIFIED_DATE =
-        "background.location.tracker.manager.AUTH_RECOVERY_NOTIFIED_DATE"
     private const val KEY_OEM_SETUP_ACK_PREFIX =
         "background.location.tracker.manager.OEM_SETUP_ACK_"
+    private const val KEY_CAPTURE_SEQ = "blt_capture_seq"
+
+    const val DEFAULT_MAX_ACCURACY_METERS = 100f
+
+    private val seqLock = Any()
+    private var captureSeqCounter: AtomicLong? = null
 
     private fun Context.prefs() = getSharedPreferences(SHARED_PREFS_FILE_NAME, Context.MODE_PRIVATE)
 
@@ -55,36 +55,8 @@ internal object SharedPrefsUtil {
     fun isOemSetupAcknowledged(ctx: Context, versionCode: Long): Boolean =
         ctx.prefs().getBoolean("$KEY_OEM_SETUP_ACK_PREFIX$versionCode", false)
 
-    fun saveAuthRecoveryNotifiedDate(ctx: Context, shiftDateYmd: String?) {
-        val editor = ctx.prefs().edit()
-        if (shiftDateYmd == null) {
-            editor.remove(KEY_AUTH_RECOVERY_NOTIFIED_DATE)
-        } else {
-            editor.putString(KEY_AUTH_RECOVERY_NOTIFIED_DATE, shiftDateYmd)
-        }
-        editor.apply()
-    }
-
-    fun getAuthRecoveryNotifiedDate(ctx: Context): String? =
-        ctx.prefs().getString(KEY_AUTH_RECOVERY_NOTIFIED_DATE, null)
-
-    fun saveActiveMode(ctx: Context, mode: ActiveTrackingMode) {
-        ctx.prefs().edit().putString(KEY_ACTIVE_MODE, mode.name).apply()
-    }
-
-    fun getActiveMode(ctx: Context): ActiveTrackingMode {
-        val raw = ctx.prefs().getString(KEY_ACTIVE_MODE, null)
-        if (raw != null) {
-            return runCatching { ActiveTrackingMode.valueOf(raw) }.getOrDefault(ActiveTrackingMode.NONE)
-        }
-        return if (isTracking(ctx)) ActiveTrackingMode.LEGACY else ActiveTrackingMode.NONE
-    }
-
     fun saveCallbackDispatcherHandleKey(ctx: Context, callbackHandle: Long) {
-        ctx.prefs()
-            .edit()
-            .putLong(KEY_CALBACK_HANDLER, callbackHandle)
-            .apply()
+        ctx.prefs().edit().putLong(KEY_CALBACK_HANDLER, callbackHandle).apply()
     }
 
     fun getCallbackHandle(ctx: Context): Long = ctx.prefs().getLong(KEY_CALBACK_HANDLER, -1L)
@@ -92,40 +64,46 @@ internal object SharedPrefsUtil {
     fun hasCallbackHandle(ctx: Context) = ctx.prefs().contains(KEY_CALBACK_HANDLER)
 
     fun saveIsTracking(ctx: Context, isTracking: Boolean) {
-        ctx.prefs()
-            .edit()
-            .putBoolean(KEY_IS_TRACKING, isTracking)
-            .apply()
+        ctx.prefs().edit().putBoolean(KEY_IS_TRACKING, isTracking).apply()
     }
 
     fun isTracking(ctx: Context): Boolean = ctx.prefs().getBoolean(KEY_IS_TRACKING, false)
 
-    fun saveLoggingEnabled(ctx: Context, isTracking: Boolean) {
-        ctx.prefs()
-            .edit()
-            .putBoolean(KEY_LOGGING_ENABED, isTracking)
-            .apply()
-    }
-
-    fun saveTrackingInterval(ctx: Context, interval: Long) {
-        ctx.prefs()
-            .edit()
-            .putLong(KEY_TRACKING_INTERVAL, interval)
-            .apply()
-    }
-
-    fun saveDistanceFilter(ctx: Context, filter: Float) {
-        ctx.prefs()
-            .edit()
-            .putFloat(KEY_DISTANCE_FILTER, filter)
-            .apply()
+    fun saveLoggingEnabled(ctx: Context, enabled: Boolean) {
+        ctx.prefs().edit().putBoolean(KEY_LOGGING_ENABED, enabled).apply()
     }
 
     fun isLoggingEnabled(ctx: Context): Boolean = ctx.prefs().getBoolean(KEY_LOGGING_ENABED, false)
 
-    fun trackingInterval(ctx: Context): Long = ctx.prefs().getLong(KEY_TRACKING_INTERVAL, 10000)
+    fun saveTrackingInterval(ctx: Context, interval: Long) {
+        ctx.prefs().edit().putLong(KEY_TRACKING_INTERVAL, interval).apply()
+    }
+
+    fun trackingInterval(ctx: Context): Long = ctx.prefs().getLong(KEY_TRACKING_INTERVAL, 10000L)
+
+    fun saveDistanceFilter(ctx: Context, filter: Float) {
+        ctx.prefs().edit().putFloat(KEY_DISTANCE_FILTER, filter).apply()
+    }
 
     fun distanceFilter(ctx: Context): Float = ctx.prefs().getFloat(KEY_DISTANCE_FILTER, 0.0f)
+
+    fun saveMaxAccuracyMeters(ctx: Context, maxAccuracy: Float) {
+        ctx.prefs().edit().putFloat(KEY_MAX_ACCURACY_METERS, maxAccuracy).apply()
+    }
+
+    fun maxAccuracyMeters(ctx: Context): Float =
+        ctx.prefs().getFloat(KEY_MAX_ACCURACY_METERS, DEFAULT_MAX_ACCURACY_METERS)
+
+    fun nextCaptureSequence(ctx: Context): Long {
+        synchronized(seqLock) {
+            val counter = captureSeqCounter ?: AtomicLong(ctx.prefs().getLong(KEY_CAPTURE_SEQ, 0L)).also {
+                captureSeqCounter = it
+            }
+            val next = counter.incrementAndGet()
+            ctx.prefs().edit().putLong(KEY_CAPTURE_SEQ, next).apply()
+            return next
+        }
+    }
 
     fun saveNotificationTitle(ctx: Context, notificationTitle: String?) {
         val editor = ctx.prefs().edit()

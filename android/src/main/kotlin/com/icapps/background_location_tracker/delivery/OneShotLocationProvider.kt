@@ -1,4 +1,4 @@
-package com.icapps.background_location_tracker.managed
+package com.icapps.background_location_tracker.delivery
 
 import android.Manifest
 import android.content.Context

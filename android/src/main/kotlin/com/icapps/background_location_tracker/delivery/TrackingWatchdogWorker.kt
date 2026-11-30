@@ -1,4 +1,4 @@
-package com.icapps.background_location_tracker.managed
+package com.icapps.background_location_tracker.delivery
 
 import android.Manifest
 import android.content.Context
@@ -16,6 +16,7 @@ import com.google.android.gms.tasks.CancellationTokenSource
 import com.icapps.background_location_tracker.service.LocationUpdatesService
 import com.icapps.background_location_tracker.utils.Logger
 import com.icapps.background_location_tracker.utils.NotificationUtil
+import com.icapps.background_location_tracker.utils.SharedPrefsUtil
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
@@ -28,67 +29,58 @@ internal class TrackingWatchdogWorker(
 
     override suspend fun doWork(): Result {
         val nowMs = clockMs()
-        val db = TrackingDatabase.getInstance(applicationContext)
-        val session = db.getSession()
+        val store = PendingDeliveryStore.getInstance(applicationContext)
 
-        if (session == null || !session.isActive) {
+        if (!SharedPrefsUtil.isTracking(applicationContext)) {
+            if (store.count() > 0) {
+                enqueueDeliveryHandler(applicationContext)
+            }
             cancel(applicationContext)
             return Result.success()
         }
 
-        if (ShiftTimeUtil.isPastHardCutoff(nowMs, session.punchDateYmd, session.timezoneId)) {
-            stopCaptureHandler(applicationContext, "SHIFT_CUTOFF")
+        if (!permissionChecker(applicationContext)) {
+            Logger.warning(TAG, "Location permission revoked; stopping tracking")
+            stopCaptureHandler(applicationContext)
             cancel(applicationContext)
             return Result.success()
         }
 
-        if (db.countPending() > 0 &&
-            session.syncCircuitState != TrackingDatabase.CIRCUIT_AUTH_REFRESH_NEEDED
-        ) {
-            enqueueSyncHandler(applicationContext, false)
+        if (store.count() > 0) {
+            enqueueDeliveryHandler(applicationContext)
         }
 
-        // Decoupled FGS check: never attempt background startForegroundService() from WorkManager on API 31+.
         if (!LocationUpdatesService.isRunning.get()) {
             recoveryNotificationHandler(applicationContext, "WATCHDOG_FGS_STOPPED")
+        } else if (!NotificationUtil.isTrackingNotificationActive(applicationContext)) {
+            NotificationUtil.showNotification(applicationContext, null)
         }
 
-        // Dynamic staleness threshold scales with server-configured interval (2..60 min).
-        val staleThresholdMs = computeStaleThresholdMs(session.intervalMs)
-        val captureIsStale = session.lastCapturedMs == 0L || (nowMs - session.lastCapturedMs) > staleThresholdMs
+        val intervalMs = SharedPrefsUtil.trackingInterval(applicationContext)
+        val lastCapturedMs = store.lastCapturedMs()
+        val staleThresholdMs = computeStaleThresholdMs(intervalMs)
+        val captureIsStale = lastCapturedMs == 0L || (nowMs - lastCapturedMs) > staleThresholdMs
 
         if (captureIsStale) {
-            reregisterFlpHandler(applicationContext, session.intervalMs)
+            reregisterFlpHandler(applicationContext)
             val fallbackFix = balancedLocationFetcher(applicationContext)
             if (fallbackFix != null) {
-                val isFirstFix = session.lastCapturedMs == 0L
-                if (LocationUpdateReceiver.isLocationValid(fallbackFix, isFirstFix)) {
-                    val lastPoint = db.getLastPoint()
+                val isFirstFix = lastCapturedMs == 0L
+                val maxAcc = SharedPrefsUtil.maxAccuracyMeters(applicationContext)
+                if (LocationUpdateReceiver.isLocationValid(fallbackFix, isFirstFix, maxAcc)) {
+                    val lastPoint = store.getOldest(1).lastOrNull()
                     val isStationary = lastPoint != null &&
                         distanceMeters(
-                            lastPoint.latitude,
-                            lastPoint.longitude,
+                            lastPoint.lat,
+                            lastPoint.lon,
                             fallbackFix.latitude,
                             fallbackFix.longitude
                         ) < STATIONARY_THRESHOLD_METERS
 
                     if (!isStationary) {
-                        val fixTimeMs = if (fallbackFix.time > 0L) fallbackFix.time else nowMs
-                        val inserted = db.insertPoint(
-                            routePlanId = session.routePlanId,
-                            attendanceId = session.attendanceId,
-                            latitude = fallbackFix.latitude,
-                            longitude = fallbackFix.longitude,
-                            capturedAtMs = fixTimeMs,
-                            nowMs = nowMs
-                        )
-                        if (inserted == InsertResult.INSERTED) {
-                            LocationUpdateReceiver.maybeTriggerAdaptiveSync(
-                                applicationContext,
-                                nowMs,
-                                db,
-                                enqueueSyncHandler
-                            )
+                        val rowId = store.insertLocation(fallbackFix, nowMs = nowMs)
+                        if (rowId != -1L) {
+                            enqueueDeliveryHandler(applicationContext)
                         }
                     }
                 }
@@ -109,18 +101,23 @@ internal class TrackingWatchdogWorker(
         internal var clockMs: () -> Long = { System.currentTimeMillis() }
 
         @Volatile
-        internal var stopCaptureHandler: (Context, String) -> Unit = { ctx, reason ->
-            ManagedTrackingController.stopCaptureOnly(ctx, reason)
+        internal var permissionChecker: (Context) -> Boolean = { ctx ->
+            LocationUpdatesService.hasLocationPermission(ctx)
         }
 
         @Volatile
-        internal var enqueueSyncHandler: (Context, Boolean) -> Unit = { ctx, immediate ->
-            LocationSyncWorker.enqueue(ctx, immediate)
+        internal var stopCaptureHandler: (Context) -> Unit = { ctx ->
+            LocationUpdatesService.stopCaptureInternal(ctx, clearPending = false)
         }
 
         @Volatile
-        internal var reregisterFlpHandler: (Context, Long) -> Unit = { ctx, intervalMs ->
-            ManagedTrackingController.registerFlpPendingIntent(ctx, intervalMs)
+        internal var enqueueDeliveryHandler: (Context) -> Unit = { ctx ->
+            DeliveryWorker.enqueue(ctx, immediate = false)
+        }
+
+        @Volatile
+        internal var reregisterFlpHandler: (Context) -> Unit = { ctx ->
+            LocationUpdatesService.registerFlpPendingIntent(ctx)
         }
 
         @Volatile
@@ -135,11 +132,10 @@ internal class TrackingWatchdogWorker(
 
         internal fun resetTestHooks() {
             clockMs = { System.currentTimeMillis() }
-            stopCaptureHandler = { ctx, reason -> ManagedTrackingController.stopCaptureOnly(ctx, reason) }
-            enqueueSyncHandler = { ctx, immediate -> LocationSyncWorker.enqueue(ctx, immediate) }
-            reregisterFlpHandler = { ctx, intervalMs ->
-                ManagedTrackingController.registerFlpPendingIntent(ctx, intervalMs)
-            }
+            permissionChecker = { ctx -> LocationUpdatesService.hasLocationPermission(ctx) }
+            stopCaptureHandler = { ctx -> LocationUpdatesService.stopCaptureInternal(ctx, clearPending = false) }
+            enqueueDeliveryHandler = { ctx -> DeliveryWorker.enqueue(ctx, immediate = false) }
+            reregisterFlpHandler = { ctx -> LocationUpdatesService.registerFlpPendingIntent(ctx) }
             recoveryNotificationHandler = { ctx, reason ->
                 NotificationUtil.showTrackingRecoveryNotification(ctx, reason)
             }
@@ -180,15 +176,9 @@ internal class TrackingWatchdogWorker(
                         cont.invokeOnCancellation { cts.cancel() }
                         try {
                             client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token)
-                                .addOnSuccessListener { loc ->
-                                    if (cont.isActive) cont.resume(loc)
-                                }
-                                .addOnFailureListener {
-                                    if (cont.isActive) cont.resume(null)
-                                }
-                                .addOnCanceledListener {
-                                    if (cont.isActive) cont.resume(null)
-                                }
+                                .addOnSuccessListener { loc -> if (cont.isActive) cont.resume(loc) }
+                                .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                                .addOnCanceledListener { if (cont.isActive) cont.resume(null) }
                         } catch (_: SecurityException) {
                             if (cont.isActive) cont.resume(null)
                         }
@@ -200,14 +190,17 @@ internal class TrackingWatchdogWorker(
         }
 
         fun schedule(context: Context) {
-            val request = PeriodicWorkRequestBuilder<TrackingWatchdogWorker>(15, TimeUnit.MINUTES)
-                .build()
             runCatching {
-                WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-                    UNIQUE_WORK_NAME,
-                    ExistingPeriodicWorkPolicy.UPDATE,
-                    request
-                )
+                val request = PeriodicWorkRequestBuilder<TrackingWatchdogWorker>(
+                    15L,
+                    TimeUnit.MINUTES
+                ).build()
+                WorkManager.getInstance(context.applicationContext)
+                    .enqueueUniquePeriodicWork(
+                        UNIQUE_WORK_NAME,
+                        ExistingPeriodicWorkPolicy.KEEP,
+                        request
+                    )
             }.onFailure { err ->
                 Logger.warning(TAG, "Unable to schedule TrackingWatchdogWorker: ${err.message}")
             }
@@ -215,7 +208,8 @@ internal class TrackingWatchdogWorker(
 
         fun cancel(context: Context) {
             runCatching {
-                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+                WorkManager.getInstance(context.applicationContext)
+                    .cancelUniqueWork(UNIQUE_WORK_NAME)
             }.onFailure { err ->
                 Logger.warning(TAG, "Unable to cancel TrackingWatchdogWorker: ${err.message}")
             }

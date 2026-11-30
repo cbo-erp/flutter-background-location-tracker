@@ -60,6 +60,7 @@ internal object OemPowerHelper {
             b.contains("poco") || m.contains("poco") -> "poco"
             b.contains("redmi") || m.contains("redmi") -> "redmi"
             b.contains("xiaomi") || m.contains("xiaomi") -> "xiaomi"
+            b.contains("motorola") || m.contains("motorola") || b.contains("moto") -> "motorola"
             b.contains("nothing") || m.contains("nothing") -> "nothing"
             b.contains("google") || m.contains("google") -> "google"
             m.isNotEmpty() -> m
@@ -134,6 +135,13 @@ internal object OemPowerHelper {
 
     fun markAcknowledged(context: Context, acknowledged: Boolean = true) {
         SharedPrefsUtil.saveOemSetupAcknowledged(context, getAppVersionCode(context), acknowledged)
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
     fun oemNeedsManualSetup(context: Context, ignoringBatteryOpt: Boolean): Boolean {

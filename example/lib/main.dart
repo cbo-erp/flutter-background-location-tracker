@@ -5,9 +5,6 @@ import 'package:background_location_tracker/background_location_tracker.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-const _exampleWebhookBaseUrl =
-    'https://webhook.site/2977e9b1-8ee2-4875-b5d9-ff5ad3131c14';
-
 @pragma('vm:entry-point')
 void backgroundCallback() {
   BackgroundLocationTrackerManager.handleBackgroundUpdated(
@@ -67,14 +64,6 @@ class MyAppState extends State<MyApp> {
     super.dispose();
   }
 
-  String _todayYmd() {
-    final now = DateTime.now();
-    final y = now.year.toString().padLeft(4, '0');
-    final m = now.month.toString().padLeft(2, '0');
-    final d = now.day.toString().padLeft(2, '0');
-    return '$y-$m-$d';
-  }
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -123,7 +112,7 @@ class MyAppState extends State<MyApp> {
               Text(_oneShotSummary, style: const TextStyle(fontSize: 12)),
               const Divider(),
               const Text(
-                'Managed Native Mode (Webhook Test)',
+                'Background Isolate Delivery (v1.8.0)',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
               Wrap(
@@ -131,20 +120,22 @@ class MyAppState extends State<MyApp> {
                 runSpacing: 4,
                 children: [
                   ElevatedButton(
-                    onPressed: _startManaged,
-                    child: const Text('Start Managed'),
+                    onPressed: isTracking ? null : _startTracking,
+                    child: const Text('Start Tracking'),
                   ),
                   ElevatedButton(
-                    onPressed: _flushManaged,
+                    onPressed: _flushPending,
                     child: const Text('Flush Pending'),
                   ),
                   ElevatedButton(
-                    onPressed: () => _stopManaged('PUNCH_OUT', flushFirst: true),
-                    child: const Text('Stop Managed'),
+                    onPressed: isTracking
+                        ? () => _stopTracking(clearPending: false)
+                        : null,
+                    child: const Text('Stop (Keep Queue)'),
                   ),
                   ElevatedButton(
-                    onPressed: () => _stopManaged('LOGOUT', flushFirst: false),
-                    child: const Text('Clear Session'),
+                    onPressed: () => _stopTracking(clearPending: true),
+                    child: const Text('Stop & Clear'),
                   ),
                   ElevatedButton(
                     onPressed: _refreshTrackingStatus,
@@ -155,7 +146,7 @@ class MyAppState extends State<MyApp> {
               Text(_statusSummary, style: const TextStyle(fontSize: 12)),
               const Divider(),
               const Text(
-                'Legacy Callback Mode',
+                'Simple Start / Stop (No Rule)',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
               Wrap(
@@ -169,7 +160,7 @@ class MyAppState extends State<MyApp> {
                                 .startTracking();
                             await _refreshTrackingStatus();
                           },
-                    child: const Text('Start Legacy'),
+                    child: const Text('Start Tracking'),
                   ),
                   ElevatedButton(
                     onPressed: isTracking
@@ -181,12 +172,12 @@ class MyAppState extends State<MyApp> {
                             await _refreshTrackingStatus();
                           }
                         : null,
-                    child: const Text('Stop Legacy'),
+                    child: const Text('Stop Tracking'),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
-              Text('Legacy callback locations (${_locations.length}):'),
+              Text('Received callback locations (${_locations.length}):'),
               for (final loc in _locations.take(10))
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
@@ -205,10 +196,10 @@ class MyAppState extends State<MyApp> {
       final status = await BackgroundLocationTrackerManager.getTrackingStatus();
       setState(() {
         isTracking = tracking;
-        _statusSummary = 'active=${status.isActive} fgs=${status.fgsRunning} '
-            'pending=${status.pendingCount} quarantined=${status.quarantinedCount} '
-            'circuit=${status.syncCircuitState} oem=${status.oemManufacturer} '
-            'manualSetup=${status.oemNeedsManualSetup} '
+        _statusSummary = 'active=${status.isActive} service=${status.serviceRunning} '
+            'pending=${status.pendingDeliveryCount} quarantined=${status.quarantinedCount} '
+            'lastCap=${status.lastCapturedMs} lastDel=${status.lastDeliveredMs} '
+            'oem=${status.oemManufacturer} manualSetup=${status.oemNeedsManualSetup} '
             'fine=${status.hasFineLocation} bg=${status.hasBackgroundLocation} '
             'notif=${status.hasNotifications} ignoreOpt=${status.ignoringBatteryOpt} '
             'err=${status.lastError}';
@@ -218,55 +209,32 @@ class MyAppState extends State<MyApp> {
     }
   }
 
-  Future<void> _startManaged() async {
+  Future<void> _startTracking() async {
     try {
-      final started =
-          await BackgroundLocationTrackerManager.startManagedTracking(
-        ManagedTrackingConfig(
-          baseUrl: _exampleWebhookBaseUrl,
-          endpointPath: '',
-          accessToken: '',
-          empId: 'DEMO_EMP',
-          routePlanId: 'DEMO_RP_1',
-          attendanceId: 'DEMO_ATT_1',
-          punchDateYmd: _todayYmd(),
-          intervalMinutes: 2,
-          notificationTitle: 'Managed Tracking Test',
-          notificationBody: 'Capturing GPS fixes natively.',
-        ),
-      );
-      setState(() => _statusSummary = 'startManagedTracking -> $started');
+      await BackgroundLocationTrackerManager.startTracking();
+      setState(() => _statusSummary = 'startTracking -> started');
       await _refreshTrackingStatus();
     } catch (e) {
-      setState(() => _statusSummary = 'startManagedTracking error: $e');
+      setState(() => _statusSummary = 'startTracking error: $e');
     }
   }
 
-  Future<void> _flushManaged() async {
+  Future<void> _flushPending() async {
     try {
-      final res = await BackgroundLocationTrackerManager.flushPendingLocations(
-        timeoutMs: 8000,
-      );
-      setState(
-        () => _statusSummary = 'flush -> ok=${res.success} '
-            'synced=${res.syncedCount} remaining=${res.pendingRemaining} '
-            'circuit=${res.syncCircuitState} err=${res.error}',
-      );
+      final queued = await BackgroundLocationTrackerManager.flushPendingUpdates();
+      setState(() => _statusSummary = 'flushPendingUpdates -> queued=$queued');
+      await _refreshTrackingStatus();
     } catch (e) {
       setState(() => _statusSummary = 'flush error: $e');
     }
   }
 
-  Future<void> _stopManaged(String reason, {required bool flushFirst}) async {
+  Future<void> _stopTracking({required bool clearPending}) async {
     try {
-      final res = await BackgroundLocationTrackerManager.stopManagedTracking(
-        reason: reason,
-        flushFirst: flushFirst,
+      await BackgroundLocationTrackerManager.stopTracking(
+        clearPending: clearPending,
       );
-      setState(
-        () => _statusSummary = 'stop($reason) -> ok=${res.success} '
-            'synced=${res.syncedCount} remaining=${res.pendingRemaining}',
-      );
+      setState(() => _statusSummary = 'stopTracking(clearPending: $clearPending)');
       await _refreshTrackingStatus();
     } catch (e) {
       setState(() => _statusSummary = 'stop error: $e');

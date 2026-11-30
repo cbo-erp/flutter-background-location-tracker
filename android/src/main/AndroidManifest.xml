@@ -1,6 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -39,11 +38,11 @@
             android:stopWithTask="false" />
 
         <receiver
-            android:name=".managed.LocationUpdateReceiver"
+            android:name=".delivery.LocationUpdateReceiver"
             android:exported="false" />
 
         <receiver
-            android:name=".managed.BootCompletedReceiver"
+            android:name=".delivery.BootCompletedReceiver"
             android:enabled="true"
             android:exported="true">
             <intent-filter>

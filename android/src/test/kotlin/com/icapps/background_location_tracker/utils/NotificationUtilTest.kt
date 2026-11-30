@@ -72,15 +72,8 @@ class NotificationUtilTest {
     }
 
     @Test
-    fun authRecoveryNotificationIsDeduplicatedOncePerShiftDate() {
-        assertTrue(NotificationUtil.showAuthRecoveryNotification(context, "2026-11-29"))
-        assertFalse(NotificationUtil.showAuthRecoveryNotification(context, "2026-11-29"))
-
-        // Next day's shift can post again.
-        assertTrue(NotificationUtil.showAuthRecoveryNotification(context, "2026-11-30"))
-
-        // Clearing resets deduplication for the same date.
-        NotificationUtil.clearAuthRecoveryNotification(context)
-        assertTrue(NotificationUtil.showAuthRecoveryNotification(context, "2026-11-30"))
+    fun trackingRecoveryNotificationPostsAndCancelsCleanly() {
+        NotificationUtil.showTrackingRecoveryNotification(context, "FGS_TIMEOUT")
+        NotificationUtil.cancelRecoveryNotifications(context)
     }
 }

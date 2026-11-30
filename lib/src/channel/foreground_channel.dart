@@ -3,11 +3,9 @@ import 'dart:ui';
 import 'package:background_location_tracker/src/model/config/android_config.dart';
 import 'package:background_location_tracker/src/model/config/background_location_tracker_config.dart';
 import 'package:background_location_tracker/src/model/config/ios_config.dart';
-import 'package:background_location_tracker/src/model/managed/flush_result.dart';
-import 'package:background_location_tracker/src/model/managed/fresh_location.dart';
-import 'package:background_location_tracker/src/model/managed/managed_tracking_config.dart';
-import 'package:background_location_tracker/src/model/managed/oem_settings_result.dart';
-import 'package:background_location_tracker/src/model/managed/tracking_status.dart';
+import 'package:background_location_tracker/src/model/fresh_location.dart';
+import 'package:background_location_tracker/src/model/oem_settings_result.dart';
+import 'package:background_location_tracker/src/model/tracking_status.dart';
 import 'package:flutter/services.dart';
 
 class ForegroundChannel {
@@ -44,9 +42,12 @@ class ForegroundChannel {
         'android_config_enable_cancel_tracking_action':
             config.androidConfig.enableCancelTrackingAction,
         'android_distance_filter': config.androidConfig.distanceFilterMeters,
+        'android_max_accuracy_meters': config.androidConfig.maxAccuracyMeters,
         'ios_activity_type': _activityTypeString(config.iOSConfig.activityType),
         'ios_distance_filter': config.iOSConfig.distanceFilterMeters,
         'ios_restart_after_kill': config.iOSConfig.restartAfterKill,
+        'ios_tracking_interval_ms': config.iOSConfig.trackingIntervalMs,
+        'ios_max_accuracy_meters': config.iOSConfig.maxAccuracyMeters,
       },
     );
   }
@@ -68,86 +69,29 @@ class ForegroundChannel {
             config?.cancelTrackingActionText,
         'android_config_enable_cancel_tracking_action':
             config?.enableCancelTrackingAction,
+        'android_max_accuracy_meters': config?.maxAccuracyMeters,
       },
     );
   }
 
-  static Future<void> stopTracking() =>
-      _foregroundChannel.invokeMethod('stopTracking');
+  static Future<void> stopTracking({bool clearPending = false}) =>
+      _foregroundChannel.invokeMethod(
+        'stopTracking',
+        <String, dynamic>{'clear_pending': clearPending},
+      );
+
+  static Future<int> flushPendingUpdates() async {
+    try {
+      final result =
+          await _foregroundChannel.invokeMethod<int>('flushPendingUpdates');
+      return result ?? 0;
+    } on MissingPluginException {
+      return 0;
+    }
+  }
 
   static Future<dynamic> checkAutoStart() =>
       _foregroundChannel.invokeMethod('checkAutoStart');
-
-  static Future<bool> startManagedTracking(ManagedTrackingConfig config) async {
-    try {
-      final result = await _foregroundChannel.invokeMethod<bool>(
-        'startManagedTracking',
-        config.toMap(),
-      );
-      return result == true;
-    } on MissingPluginException {
-      return false;
-    }
-  }
-
-  static Future<FlushResult> stopManagedTracking({
-    required String reason,
-    bool flushFirst = false,
-    int flushTimeoutMs = 5000,
-  }) async {
-    try {
-      final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
-        'stopManagedTracking',
-        <String, dynamic>{
-          'reason': reason,
-          'flush_first': flushFirst,
-          'flush_timeout_ms': flushTimeoutMs,
-        },
-      );
-      if (result == null) return FlushResult.empty();
-      return FlushResult.fromMap(result);
-    } on MissingPluginException {
-      return FlushResult.empty();
-    }
-  }
-
-  static Future<FlushResult> flushPendingLocations({
-    int timeoutMs = 5000,
-  }) async {
-    try {
-      final result = await _foregroundChannel.invokeMethod<Map<Object?, Object?>>(
-        'flushPendingLocations',
-        <String, dynamic>{'timeout_ms': timeoutMs},
-      );
-      if (result == null) return FlushResult.empty();
-      return FlushResult.fromMap(result);
-    } on MissingPluginException {
-      return FlushResult.empty();
-    }
-  }
-
-  static Future<bool> syncAuthCredentials({
-    required String accessToken,
-    String? baseUrl,
-    String? endpointPath,
-    String? empId,
-    Map<String, String>? headers,
-  }) async {
-    try {
-      final args = <String, dynamic>{'access_token': accessToken};
-      if (baseUrl != null) args['base_url'] = baseUrl;
-      if (endpointPath != null) args['endpoint_path'] = endpointPath;
-      if (empId != null) args['emp_id'] = empId;
-      if (headers != null) args['headers'] = headers;
-      final result = await _foregroundChannel.invokeMethod<bool>(
-        'syncAuthCredentials',
-        args,
-      );
-      return result == true;
-    } on MissingPluginException {
-      return false;
-    }
-  }
 
   static Future<TrackingStatus> getTrackingStatus() async {
     try {
